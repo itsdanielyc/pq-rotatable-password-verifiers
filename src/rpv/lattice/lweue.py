@@ -478,6 +478,8 @@ class LWEUE:
             raise ValueError("key entries must lie in [0, q)")
 
     def _parse_record(self, record: bytes) -> tuple[np.ndarray, np.ndarray]:
+        if not isinstance(record, (bytes, bytearray, memoryview)):
+            raise ValueError("record must be bytes-like")
         prm = self.params
         c1 = _unpack_u32(record[: prm.n * prm.t * 4], prm.n * prm.t).reshape(prm.n, prm.t)
         c2 = _unpack_u32(record[prm.n * prm.t * 4 :], prm.t)

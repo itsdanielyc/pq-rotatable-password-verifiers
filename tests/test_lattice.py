@@ -264,3 +264,13 @@ def test_ciphertext_error_present_at_epoch0():
     print(f"epoch0: empirical={emp_std:.3g} predicted={predicted:.3g} without_e={without_ct:.3g}")
     assert emp_std == pytest.approx(predicted, rel=0.07)
     assert emp_std > 1.4 * without_ct
+
+
+def test_verify_returns_false_for_mapping_and_other_non_bytes_records():
+    from collections import OrderedDict
+
+    scheme = LWEUE(n=16, seed=3)
+    key = scheme.keygen()
+    x = bytes(32)
+    for bad in ({}, OrderedDict(), [], None, 3, "record"):
+        assert scheme.verify(key, b"alice", x, bad) is False
