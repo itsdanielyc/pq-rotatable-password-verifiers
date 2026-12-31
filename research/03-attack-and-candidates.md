@@ -29,7 +29,21 @@ equations it solves for `s` by Gaussian elimination mod `q`.
 
 One detail: the accept/reject predicate is not monotone over the whole of
 `[0, q)` (a second accepting arc wraps round near `q`), so the search runs
-over `[0, 2R+1]` with `R = (q−1)/8`.
+over `[0, 2R+1]` with `R = (q−1)/8`. That interval is below 2^30, so each
+coordinate costs at most 30 logins. The total is `30·n` plus one sanity
+login per own record used.
+
+*Assumptions.* The attacker:
+- can read and write its own row;
+- has several of its own records under the current key (4 at n = 1024, so
+  it needs re-registration, password resets, or several accounts);
+- can make about `30·n` logins on its own accounts without being locked
+  out.
+
+Offline cracking also assumes the victims' salts are known (they are
+stored in the clear) and that their passwords are in the dictionary.
+Records must be updated to the current epoch. A stale record fails loudly
+rather than corrupting the result.
 
 **What is new and what is not.** The technique is the known key-mismatch,
 plaintext-checking and IND-CPA^D boundary search (references in
@@ -40,10 +54,17 @@ single-token UE scheme with one-way updates is CPA-only
 verifiers as published. **Integrity, or an exact-match verification, is a
 requirement, not an option.**
 
-**Against the two candidates below,** the same perturb-and-login loop got
-**zero** accepted logins.
+**Against the two candidates below** the attack had no signal. At default
+parameters, 33 sampled single-bit perturbations each were all rejected. At
+small parameters (EpochSlots with T = 2; RCV with n = 16), every byte of
+the record was flipped at two bit positions, and every flip was rejected
+(`tests/test_attack.py`).
 
-Check status: attack reviewed by checker Larch (pending).
+Check status: reviewed by checker Larch, who reproduced 30,724 logins at
+n = 1024 independently and found no use of forbidden information. Test
+hardening Larch requested has been added: an independent login counter, a
+closure-free oracle, cracking that fails with a wrong key, and the
+exhaustive small-parameter sweep.
 
 ## 2. Candidate A: EpochSlots (pre-encryption to future epoch keys)
 

@@ -90,3 +90,76 @@ def test_no_signal_zero_for_integrity_schemes_present():
         checked.append(scheme.info.name)
     if not checked:
         pytest.skip("no integrity-claiming candidate scheme present")
+
+
+class _CountingOracle:
+    """Closure-free login oracle with an independent call counter.
+
+    No __closure__ or __dict__ to read, so the attack cannot reach the key by
+    introspecting the callable it was given.
+    """
+
+    __slots__ = ("_verify", "calls")
+
+    def __init__(self, scheme, key, uid, x):
+        def verify(rec, _s=scheme, _k=key, _u=uid, _x=x):
+            return _s.verify(_k, _u, _x, rec)
+
+        self._verify = verify
+        self.calls = 0
+
+    def __call__(self, rec: bytes) -> bool:
+        self.calls += 1
+        return bool(self._verify(rec))
+
+
+def test_reported_logins_match_independent_count():
+    scheme = LWEUE(n=32, seed=7)
+    key = scheme.keygen()
+    uid = b"mallory"
+    x = hashlib.sha256(b"mallory-x2").digest()
+    oracle = _CountingOracle(scheme, key, uid, x)
+    result = recover_secret(scheme.params, [scheme.protect(key, uid, x)], uid, x, oracle)
+    assert result.logins == oracle.calls
+    assert oracle.calls >= 32  # at least one probe per recovered coordinate
+    assert np.array_equal(result.s, key.s)
+
+
+def test_cracking_uses_recovered_not_true_key(monkeypatch):
+    """If the attack returned a wrong key, the demo must crack nothing."""
+    import rpv.attacks.login_oracle as lo
+
+    real = lo.recover_secret
+
+    def corrupted(*args, **kwargs):
+        res = real(*args, **kwargs)
+        bad = (np.asarray(res.s).astype(np.int64) + 1) % args[0].q
+        return lo.AttackResult(s=bad, logins=res.logins, equations=res.equations,
+                               records_used=res.records_used)
+
+    monkeypatch.setattr(lo, "recover_secret", corrupted)
+    try:
+        out = lo.run_demo(n=32, seed=4242, rotations=0, n_victims=2, dictionary_size=50)
+    except ValueError:
+        return  # decryption with the wrong key fails outright: nothing cracked
+    assert not out.cracked
+
+
+@pytest.mark.parametrize("which", ["epoch_slots", "rcv"])
+def test_exhaustive_single_bit_sweep_small_parameters(which):
+    """Every byte of a small record, flipped one bit at a time, is rejected."""
+    if which == "epoch_slots":
+        from rpv.candidates.epoch_slots import EpochSlots
+        scheme = EpochSlots(window=2)
+    else:
+        from rpv.candidates.rcv import RecomputeVerifier
+        scheme = RecomputeVerifier(n=16)
+    key = scheme.keygen()
+    uid, x = b"alice", hashlib.sha256(b"sweep-x").digest()
+    record = scheme.protect(key, uid, x)
+    oracle = _CountingOracle(scheme, key, uid, x)
+    res = __import__("rpv.attacks.login_oracle", fromlist=["x"]).count_accepted_perturbations(
+        record, oracle, positions=list(range(len(record))), masks=(0x01, 0x80))
+    assert res.tried == 2 * len(record)
+    assert res.accepted == 0
+    assert oracle.calls == res.tried + 1
