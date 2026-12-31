@@ -21,7 +21,7 @@ import hmac
 import secrets
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Protocol
+from typing import Any, Protocol
 
 from ..hashing import Argon2Params, OWASP_MIN, argon2id_hash
 
@@ -38,6 +38,7 @@ __all__ = [
     "WebServer",
     "combined_mask",
     "compute_h",
+    "compute_login_tag",
     "mask_g",
 ]
 
@@ -47,6 +48,8 @@ OBLIVIOUS = False
 
 _KEY_LEN = 32
 _SALT_LEN = 16
+_VERSION_LEN = 16
+_NONCE_LEN = 16
 
 
 def _as_bytes(value: bytes | str) -> bytes:
@@ -81,12 +84,28 @@ def compute_h(k_s: bytes, uid: bytes, x: bytes, y: bytes) -> bytes:
     return _hmac(k_s, _lp(uid) + _lp(x) + _lp(y))
 
 
-def mask_g(z: bytes, uid: bytes, v: int) -> bytes:
-    """G(Z_t, uid || v) = HMAC-SHA256(Z_t, len-prefixed uid || v as 8-byte BE)."""
-    return _hmac(z, _lp(uid) + int(v).to_bytes(8, "big"))
+def mask_g(z: bytes, uid: bytes, v: bytes) -> bytes:
+    """G(Z_t, uid || v) = HMAC-SHA256(Z_t, len-prefixed uid || v).
+
+    ``v`` is the random 16-byte version chosen by R (never a counter).
+    """
+    return _hmac(z, _lp(_as_bytes(uid)) + _lp(_as_bytes(v)))
 
 
-def combined_mask(epoch_keys: list[bytes], c: int, e: int, uid: bytes, v: int) -> bytes:
+def compute_login_tag(key: bytes, nonce: bytes, uid: bytes, c: int, v: bytes) -> bytes:
+    """T = HMAC-SHA256(key, nonce || uid || c || v), fields length-prefixed.
+
+    S uses key = Rec XOR h, R uses key = M_{c,e}(uid, v). ``c`` is encoded
+    as decimal text so a tampered out-of-range ``c`` encodes without raising
+    (R rejects it on the range guard before comparing tags).
+    """
+    return _hmac(
+        _as_bytes(key),
+        _lp(_as_bytes(nonce)) + _lp(_as_bytes(uid)) + _lp(str(c).encode()) + _lp(_as_bytes(v)),
+    )
+
+
+def combined_mask(epoch_keys: list[bytes], c: int, e: int, uid: bytes, v: bytes) -> bytes:
     """M_{c,e}(uid, v): XOR of G(Z_t, uid||v) for t = c..e inclusive."""
     if not (0 <= c <= e < len(epoch_keys)):
         raise ValueError("epoch range outside retained keys")
@@ -103,16 +122,21 @@ class Record:
     uid: bytes
     salt: bytes
     c: int  # creation epoch
-    v: int  # password version
+    v: bytes  # random 16-byte password version chosen by R
     rec: bytes  # Rec = h XOR M_{c,e}(uid, v) at the current epoch e
 
 
 @dataclass
 class _UserState:
-    """R's per-user state: current version and consecutive-failure counter."""
+    """R's per-user state: current version, failure counter, pending nonce.
 
-    version: int
+    This state must be durable: rollback rejection relies on R remembering
+    the current version. Losing it fails closed (see begin_registration).
+    """
+
+    version: bytes
     failures: int = 0
+    session_nonce: bytes | None = None
 
 
 class PoprfServer(Protocol):
@@ -143,13 +167,14 @@ class PoprfClient:
     """S-side POPRF wrapper around a transient evaluate(uid, x) callable.
 
     The callable is handed in per operation by the driver and is not part
-    of S's stored state.
+    of S's stored state. It forwards whatever R returns: a plain ``y`` on
+    the enrollment path, or ``(y, session_nonce)`` for a login session.
     """
 
-    def __init__(self, evaluate: Callable[[bytes, bytes], bytes]):
+    def __init__(self, evaluate: Callable[[bytes, bytes], Any]):
         self._evaluate = evaluate
 
-    def evaluate(self, uid: bytes, x: bytes) -> bytes:
+    def evaluate(self, uid: bytes, x: bytes) -> Any:
         return self._evaluate(_as_bytes(uid), _as_bytes(x))
 
 
@@ -158,10 +183,11 @@ class RateLimiter:
 
     Stores no x and no password. ``poprf_evaluations`` and ``login_checks``
     count every query R answers, so tests can show each guess costs one of
-    each. Lockout (after ``max_consecutive_failures`` consecutive failed
-    login checks) is enforced in check_login; a successful check, and any
-    (re)registration / password change via begin_registration, reset the
-    failure counter.
+    each. A login is one R session: evaluate_poprf opens it (throttled per
+    uid at the POPRF itself, counting as an attempt immediately) and
+    check_login consumes its single-use nonce; a successful check resets
+    the failure counter. (Re)registration via begin_registration resets
+    the counter too and picks a fresh random version.
     """
 
     def __init__(self, *, max_consecutive_failures: int = 5):
@@ -187,41 +213,95 @@ class RateLimiter:
         state = self.users.get(_as_bytes(uid))
         return state is not None and state.failures >= self.max_consecutive_failures
 
-    def evaluate_poprf(self, uid: bytes, x: bytes) -> bytes:
-        """Answer one POPRF query. Counted; x is not stored.
+    def evaluate_poprf(self, uid: bytes, x: bytes) -> tuple[bytes, bytes]:
+        """Open a login session: answer one POPRF query and return (y, nonce).
 
-        With the non-oblivious stand-in this is the one place R sees x. Lockout is
-        enforced at check_login, so evaluate always answers (and counts).
+        Throttled per uid at the POPRF itself: opening a session counts as
+        an attempt (the failure counter is incremented immediately) and a
+        locked (or unknown) uid is refused with PermissionError. The fresh
+        16-byte nonce replaces any pending one, so a new session expires
+        the previous nonce. x is not stored. With the non-oblivious
+        stand-in this is the one place R sees x.
+        """
+        uid_b = _as_bytes(uid)
+        state = self.users.get(uid_b)
+        if state is None:
+            raise PermissionError(f"POPRF refused: unknown uid {uid_b!r}")
+        if state.failures >= self.max_consecutive_failures:
+            raise PermissionError(f"POPRF refused: uid {uid_b!r} is locked")
+        state.failures += 1
+        nonce = secrets.token_bytes(_NONCE_LEN)
+        state.session_nonce = nonce
+        self.poprf_evaluations += 1
+        y = self.poprf.evaluate(uid_b, _as_bytes(x))
+        return y, nonce
+
+    def evaluate_poprf_for_registration(self, uid: bytes, x: bytes) -> bytes:
+        """Unthrottled POPRF for (re)registration / password change only.
+
+        The caller must follow with begin_registration, which picks a fresh
+        random version, so this path returns a mask for the *new* version
+        and cannot be used to test guesses against an existing record.
         """
         self.poprf_evaluations += 1
         return self.poprf.evaluate(_as_bytes(uid), _as_bytes(x))
 
-    def begin_registration(self, uid: bytes) -> tuple[int, int, bytes]:
-        """Increment uid's version, reset failures, return (v, epoch, base mask)."""
-        uid = _as_bytes(uid)
-        state = self.users.get(uid)
-        version = 1 if state is None else state.version + 1
-        self.users[uid] = _UserState(version=version)
-        e = self.epoch
-        return version, e, mask_g(self.epoch_keys[e], uid, version)
+    def begin_registration(self, uid: bytes) -> tuple[bytes, int, bytes]:
+        """Pick a fresh random 16-byte version for uid; return (v, epoch, base mask).
 
-    def check_login(self, uid: bytes, c: int, v: int, t: bytes) -> bool:
-        """Check T == SHA-256(M_{c,e}(uid, v)) for a login attempt; update counter."""
+        Resets the failure counter and drops any pending session nonce.
+        Versions are random, not counters: if R's per-user state is lost,
+        re-registration picks an unrelated version, so an old record (even
+        re-masked, even with its v rewritten) no longer matches — state
+        loss fails closed. Rollback protection therefore requires this
+        per-user state to be durable.
+        """
+        uid_b = _as_bytes(uid)
+        version = secrets.token_bytes(_VERSION_LEN)
+        self.users[uid_b] = _UserState(version=version)
+        e = self.epoch
+        return version, e, mask_g(self.epoch_keys[e], uid_b, version)
+
+    def check_login(self, uid: bytes, nonce: bytes, c: int, v: bytes, t: bytes) -> bool:
+        """Check T for a login session; consume the session nonce (single-use).
+
+        Recomputes T = HMAC(key=M_{c,e}(uid, v), msg=nonce||uid||c||v) with
+        the nonce this session issued. Any check consumes the pending
+        nonce, so a replayed T fails and does not reset the counter. A
+        successful check resets the failure counter (already incremented by
+        evaluate_poprf when the session opened). Malformed attempts —
+        unknown uid, stale/wrong nonce, wrong version, out-of-range c,
+        wrong-length T — return False and never raise.
+        """
         self.login_checks += 1
-        state = self.users.get(_as_bytes(uid))
-        if state is None or state.failures >= self.max_consecutive_failures:
+        uid_b = _as_bytes(uid)
+        state = self.users.get(uid_b)
+        if state is None:
             return False
-        if v != state.version or not (0 <= c <= self.epoch):
-            state.failures += 1
+        pending = state.session_nonce
+        state.session_nonce = None  # consumed by this attempt, success or not
+        try:
+            presented = _as_bytes(nonce)
+            vb = _as_bytes(v)
+            tb = _as_bytes(t)
+        except TypeError:
             return False
-        expected = hashlib.sha256(
-            combined_mask(self.epoch_keys, c, self.epoch, _as_bytes(uid), v)
-        ).digest()
-        ok = hmac.compare_digest(_as_bytes(t), expected)
+        if pending is None or not hmac.compare_digest(presented, pending):
+            return False
+        if vb != state.version or not isinstance(c, int) or isinstance(c, bool) or not (0 <= c <= self.epoch):
+            return False
+        if len(tb) != _KEY_LEN:
+            return False
+        expected = compute_login_tag(
+            combined_mask(self.epoch_keys, c, self.epoch, uid_b, state.version),
+            presented,
+            uid_b,
+            c,
+            state.version,
+        )
+        ok = hmac.compare_digest(tb, expected)
         if ok:
             state.failures = 0
-        else:
-            state.failures += 1
         return ok
 
     def rotate(self) -> bytes:
@@ -261,15 +341,25 @@ class WebServer:
 
     def prepare_login(
         self, uid: bytes, pw: bytes, poprf: PoprfClient
-    ) -> tuple[bytes, int, int]:
-        """Compute T = SHA-256(Rec XOR h) for a typed password; return (T, c, v)."""
-        uid = _as_bytes(uid)
-        record = self.records[uid]
+    ) -> tuple[bytes, int, bytes, bytes]:
+        """Compute T for a typed password in one login session; return (T, c, v, nonce).
+
+        The POPRF client must be a login-session client: ``evaluate``
+        returns ``(y, nonce)``. ``T = HMAC(key=Rec XOR h, msg=nonce||uid||c||v)``.
+        A record with a wrong-length Rec (or otherwise unusable field)
+        yields a zero tag instead of raising, so the attempt still reaches
+        R, fails there, and consumes the session nonce.
+        """
+        uid_b = _as_bytes(uid)
+        record = self.records[uid_b]
         x = self.compute_x(pw, record.salt)
-        y = poprf.evaluate(uid, x)
-        h = self.compute_h(uid, x, y)
-        t = hashlib.sha256(_xor(record.rec, h)).digest()
-        return t, record.c, record.v
+        y, nonce = poprf.evaluate(uid_b, x)
+        h = self.compute_h(uid_b, x, y)
+        try:
+            t = compute_login_tag(_xor(record.rec, h), nonce, uid_b, record.c, record.v)
+        except (TypeError, ValueError, OverflowError):
+            t = b"\x00" * _KEY_LEN
+        return t, record.c, record.v, nonce
 
     def apply_rotation_token(self, token: bytes) -> None:
         """XOR G(token, uid||v) into every record, then delete the token.
@@ -302,13 +392,18 @@ class OnionProtocol:
         self.server = WebServer(argon_params=argon_params)
 
     def _poprf_client(self) -> PoprfClient:
+        """Login-session POPRF client: evaluate returns (y, session nonce)."""
         return PoprfClient(self.rate_limiter.evaluate_poprf)
+
+    def _enrollment_poprf_client(self) -> PoprfClient:
+        """Unthrottled enrollment POPRF client: evaluate returns plain y."""
+        return PoprfClient(self.rate_limiter.evaluate_poprf_for_registration)
 
     def _enroll(self, uid: bytes, pw: bytes) -> Record:
         uid_b = _as_bytes(uid)
         salt = secrets.token_bytes(_SALT_LEN)
         x = self.server.compute_x(pw, salt)
-        y = self._poprf_client().evaluate(uid_b, x)
+        y = self._enrollment_poprf_client().evaluate(uid_b, x)
         h = self.server.compute_h(uid_b, x, y)
         version, epoch, base_mask = self.rate_limiter.begin_registration(uid_b)
         record = Record(
@@ -321,7 +416,7 @@ class OnionProtocol:
         return self._enroll(uid, pw)
 
     def change_password(self, uid: bytes, pw: bytes) -> Record:
-        """Set a new password: new salt, and R increments the version."""
+        """Set a new password: new salt, and R picks a fresh random version."""
         if _as_bytes(uid) not in self.server.records:
             raise KeyError(f"unknown uid: {uid!r}")
         return self._enroll(uid, pw)
@@ -330,8 +425,11 @@ class OnionProtocol:
         uid_b = _as_bytes(uid)
         if uid_b not in self.server.records:
             return False
-        t, c, v = self.server.prepare_login(uid_b, pw, self._poprf_client())
-        return self.rate_limiter.check_login(uid_b, c, v, t)
+        try:
+            t, c, v, nonce = self.server.prepare_login(uid_b, pw, self._poprf_client())
+        except PermissionError:
+            return False  # R refused a session: locked out, or R has no such user
+        return self.rate_limiter.check_login(uid_b, nonce, c, v, t)
 
     def rotate(self) -> int:
         """Rotate e -> e+1: R issues Z_{e+1}; S applies it and deletes it."""

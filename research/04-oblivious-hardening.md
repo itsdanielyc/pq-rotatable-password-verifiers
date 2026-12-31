@@ -83,14 +83,27 @@ M_{c,e}(u, v) = G(Z_c, u‖v) ⊕ G(Z_{c+1}, u‖v) ⊕ … ⊕ G(Z_e, u‖v)
 ```
 
 **Register / change password (epoch e).** S computes
-`x = Argon2id(pw, salt)`. It runs the POPRF with R to get `y`, and sets
-`h = HMAC(k_S, u‖x‖y)`. R increments the user's version `v` and returns the
-base mask `G(Z_e, u‖v)`. S stores `(u, salt, c = e, v, Rec = h ⊕ G(Z_e, u‖v))`.
+`x = Argon2id(pw, salt)`. It runs the POPRF with R to get `y` (on an
+unthrottled enrollment path), and sets `h = HMAC(k_S, u‖x‖y)`. R chooses a
+fresh random 16-byte version `v` (not a counter), stores it as the user's
+current version, and returns the base mask `G(Z_e, u‖v)`. S stores
+`(u, salt, c = e, v, Rec = h ⊕ G(Z_e, u‖v))`. Enrollment must change `v`, so
+it cannot be used to test guesses against an existing record: it only ever
+returns a mask for the new version.
 
-**Login.** S recomputes `h` from the typed password (one POPRF query,
-throttled by R). It sends `T = SHA-256(Rec ⊕ h)` with `(u, c, v)`. R checks
-that `v` is the user's current version, computes `M_{c,e}(u, v)`, and
-answers `T == SHA-256(M)`.
+**Login (one R session).** S opens a session by calling R's POPRF with
+`(u, x)`. R throttles per user at the POPRF itself: it refuses a locked
+user, counts opening the session as an attempt (incrementing the failure
+counter immediately), and returns `y` plus a fresh single-use 16-byte
+nonce. S recomputes `h` from the typed password and sends
+`T = HMAC-SHA256(key = Rec ⊕ h, msg = nonce‖u‖c‖v)` with
+`(u, nonce, c, v)`. R checks that `v` is the user's current version,
+`0 ≤ c ≤ e`, and that the nonce is the one it issued for the pending
+session; it consumes the nonce (a nonce expires when consumed, or when a
+new session opens), recomputes the tag with key `M_{c,e}(u, v)` and the
+same nonce, and answers whether they match. Success resets the failure
+counter; a replayed `T` fails and does not reset it. Malformed attempts
+(out-of-range `c`, wrong-length `Rec`/`T`) are rejected without raising.
 
 **Rotate (e → e+1).** R draws `Z_{e+1}` and sends it to S as the token.
 S sets `Rec ← Rec ⊕ G(Z_{e+1}, u‖v)` for every record, then deletes the
@@ -100,14 +113,14 @@ token. R keeps `Z_{e+1}`.
 
 | Goal | Holds? | Why |
 |---|---|---|
-| Hiding | yes | Testing a guess needs `y`, so one throttled POPRF query per guess. Masks and `k_S` do not change that. |
-| Obliviousness | yes, given a post-quantum POPRF | R sees `uid`, a hash of a pseudorandom value, and the success bit. Without `k_S` it cannot test guesses, even with salts. |
+| Hiding | yes | Testing a guess needs `y`, so one throttled POPRF query per guess. Throttling is at the POPRF itself (a login session that counts as an attempt and is refused once locked), not only at the final check, so holding the mask does not help crack offline. The unthrottled enrollment path always changes `v` and returns only a mask for the new version, so it cannot test guesses against an existing record. Masks and `k_S` do not change that. |
+| Obliviousness | only given a real post-quantum POPRF | With a real PQ POPRF, R sees `uid`, a blinded pseudorandom value, and the success bit. Without `k_S` it cannot test guesses, even with salts. Conditional on that replacement: the prototype's HMAC stand-in is not oblivious (R sees `x`). |
 | Offline rotation, single token | yes | One 32-byte token per epoch; S applies it to every record using only public `(u, v)`. |
-| Healing after R compromise at `e0` | yes | A later S theft at `e1 > e0` needs `Z_{e0+1..e1}` to unmask, and S deleted them. Old `k_R` alone is useless. `k_R` itself never rotates. |
+| Healing after R compromise at `e0` | yes, for snapshot compromises with an honest S that deletes tokens between them | A later S theft at `e1 > e0` needs `Z_{e0+1..e1}` to unmask, and an honest S deleted them as it applied each rotation. Old `k_R` alone is useless; `k_R` itself never rotates. A *persistently* compromised S that keeps each token as it arrives sees every `Z_t` and is outside this claim. |
 | Healing after S compromise at `e0`, then R compromise at `e1` | **no** | R keeps every `Z_t`, so the stolen `e0` database can be unmasked, and `k_S` and `k_R` are then both known. This is the price of having no exact key-homomorphic PRF. It can be limited by refreshing records at login and dropping `Z_t` older than the oldest live record. |
-| Integrity / no login oracle | yes | Exact equality of hashes. No decryption and no noise, so nothing like the [03 §1](03-attack-and-candidates.md) attack. |
-| **Rollback** (proposal property 12) | **yes** | R already keeps per-user state for throttling, so it also keeps the current version `v`. Old records fail the version check. This is the trusted state that [02 §4.3](02-threat-model.md) shows is required. |
-| Post-quantum | yes, given a PQ POPRF | Everything else is symmetric. |
+| Integrity / no login oracle | yes | Exact equality of HMAC tags bound to the single-use session nonce (`nonce‖u‖c‖v`), so a captured successful `T` cannot be replayed to reset throttling. No decryption and no noise, so nothing like the [03 §1](03-attack-and-candidates.md) attack. |
+| **Rollback** (proposal property 12) | **yes, if R's per-user state is durable; fails closed on loss** | R already keeps per-user state for throttling, so it also keeps the current version `v` — a random 16-byte value, not a counter. Old records fail the version check, and because the mask binds `v`, even a re-masked old record with its `v` rewritten to the current one fails. This is the trusted state that [02 §4.3](02-threat-model.md) shows is required, and it must be durable: if it is lost and the user re-registers, R picks an unrelated random version, so old records do not match the new one — loss fails closed rather than reviving an old record. |
+| Post-quantum | only given a real PQ POPRF | Everything else is symmetric; the claim does not extend to the prototype's non-oblivious HMAC stand-in. |
 
 **Relation to the barrier.** If an exact key-homomorphic PRF with public
 input existed post-quantum, R could keep one cumulative key per epoch

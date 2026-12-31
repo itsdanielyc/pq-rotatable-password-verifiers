@@ -4,10 +4,13 @@ from __future__ import annotations
 
 import copy
 
+import pytest
+
 from rpv.hashing import TEST_ONLY, argon2id_hash
 from rpv.hardening.onion import (
     OBLIVIOUS,
     OnionProtocol,
+    PoprfClient,
     combined_mask,
     mask_g,
 )
@@ -38,6 +41,10 @@ def _offline_crack(stolen_s, stolen_r, uid: bytes, dictionary, *, s_epoch: int):
     which needs k_R (for y), k_S (for h) and Z_c..Z_{s_epoch}. If the stolen
     R copy ends before s_epoch those masks cannot be computed, so no guess
     can be verified and this returns None.
+
+    The stolen R copy is used offline, so y is computed with its POPRF key
+    directly (``poprf.evaluate``), bypassing the throttled login-session
+    ``evaluate_poprf`` on the live R.
     """
     record = stolen_s.records[uid]
     if stolen_r.epoch < s_epoch:
@@ -45,7 +52,7 @@ def _offline_crack(stolen_s, stolen_r, uid: bytes, dictionary, *, s_epoch: int):
     expected = combined_mask(stolen_r.epoch_keys, record.c, s_epoch, uid, record.v)
     for guess in dictionary:
         x = argon2id_hash(guess, record.salt, stolen_s.argon_params)
-        y = stolen_r.evaluate_poprf(uid, x)
+        y = stolen_r.poprf.evaluate(uid, x)
         h = stolen_s.compute_h(uid, x, y)
         if _xor(record.rec, h) == expected:
             return guess
@@ -146,8 +153,9 @@ def test_3_integrity_tampering_rec_c_v_or_copying_a_record_fails():
     assert not proto.login(ALICE, PW1)
     proto.server.records[ALICE] = copy.deepcopy(original_alice)
 
-    # Tampered version v.
-    proto.server.records[ALICE].v += 1
+    # Tampered version v (now a random 16-byte value, so flip a byte).
+    record = proto.server.records[ALICE]
+    record.v = bytes([record.v[0] ^ 0x01]) + record.v[1:]
     assert not proto.login(ALICE, PW1)
     proto.server.records[ALICE] = copy.deepcopy(original_alice)
 
@@ -180,14 +188,14 @@ def test_4_rollback_old_record_fails_after_password_change_even_re_masked():
 
     proto.rate_limiter.rotate = capturing_rotate  # type: ignore[method-assign]
 
-    proto.change_password(ALICE, PW2)  # version 1 -> 2, new salt and record
+    proto.change_password(ALICE, PW2)  # new random version, new salt and record
     proto.rotate()
     proto.rotate()
     assert len(tokens_seen) == 2
     current_record = copy.deepcopy(proto.server.records[ALICE])
 
     # Attacker restores the old record and applies every later token it saw,
-    # so Rec is correctly re-masked to the current epoch — for version 1.
+    # so Rec is correctly re-masked to the current epoch — for the old version.
     restored = copy.deepcopy(old_record)
     for token in tokens_seen:
         restored.rec = _xor(restored.rec, mask_g(token, restored.uid, restored.v))
@@ -198,6 +206,187 @@ def test_4_rollback_old_record_fails_after_password_change_even_re_masked():
 
     proto.server.records[ALICE] = current_record
     assert proto.login(ALICE, PW2)
+
+
+def _capture_rotation_tokens(proto):
+    """Attacker at S sees every rotation token sent to it; return the list."""
+    tokens_seen: list[bytes] = []
+    original_rotate = proto.rate_limiter.rotate
+
+    def capturing_rotate():
+        token = original_rotate()
+        tokens_seen.append(token)
+        return token
+
+    proto.rate_limiter.rotate = capturing_rotate  # type: ignore[method-assign]
+    return tokens_seen
+
+
+def test_4a_combined_rollback_re_masked_and_v_rewritten_still_fails():
+    """Rollback even when the attacker also rewrites v to the current version.
+
+    The restored record is re-masked with every observed token (for the old
+    version, as S would have rotated it) and its v field is rewritten to
+    the current version, so R's version check passes. Login with the old
+    password must still fail, because the mask binds v: Rec XOR h_old is
+    the old-version mask, not M(uid, current_v). Under a mutation where
+    the mask ignores v this login would succeed.
+    """
+    proto = _system(max_failures=10)
+    proto.register(ALICE, PW1)
+    old_record = copy.deepcopy(proto.server.records[ALICE])
+    tokens_seen = _capture_rotation_tokens(proto)
+
+    proto.change_password(ALICE, PW2)  # fresh random version
+    proto.rotate()
+    proto.rotate()
+    assert len(tokens_seen) == 2
+    current_record = copy.deepcopy(proto.server.records[ALICE])
+
+    restored = copy.deepcopy(old_record)
+    for token in tokens_seen:
+        restored.rec = _xor(restored.rec, mask_g(token, restored.uid, restored.v))
+    restored.v = current_record.v  # pass R's version check
+    proto.server.records[ALICE] = restored
+
+    assert not proto.login(ALICE, PW1)
+
+    proto.server.records[ALICE] = current_record
+    assert proto.login(ALICE, PW2)
+
+
+def test_4b_server_keeps_no_usable_rotation_material():
+    """After rotations, S's entire object graph holds no Z_t and no increment.
+
+    Walks every attribute of the WebServer recursively (dicts, lists,
+    tuples, bytes) and asserts no stored bytes value equals any epoch key
+    Z_t or any mask increment G(Z_t, uid||v) for any user. Under a mutation
+    where S caches derived increments in apply_rotation_token, those cached
+    bytes are found here.
+    """
+    proto = _system(max_failures=10)
+    proto.register(ALICE, PW1)
+    proto.register(BOB, PW2)
+    for _ in range(3):
+        proto.rotate()
+
+    stored = set(_stored_bytes(proto.server))
+    # Sanity: the walk really reaches S's state, so the check is not vacuous.
+    assert proto.server.k_S in stored
+    for record in proto.server.records.values():
+        assert record.rec in stored
+
+    forbidden: set[bytes] = set()
+    for z_t in proto.rate_limiter.epoch_keys:
+        forbidden.add(z_t)
+        for uid, record in proto.server.records.items():
+            forbidden.add(mask_g(z_t, uid, record.v))
+    assert stored.isdisjoint(forbidden)
+
+
+def test_4c_poprf_itself_throttles_and_evaluate_alone_locks():
+    """Throttling lives at the POPRF: locked uids are refused there, and
+    opening N login sessions via evaluate_poprf alone locks the user."""
+    proto = _system(max_failures=3)
+    proto.register(ALICE, PW1)
+    for _ in range(3):
+        assert not proto.login(ALICE, WRONG1)
+    assert proto.rate_limiter.is_locked(ALICE)
+    with pytest.raises(PermissionError):
+        proto.rate_limiter.evaluate_poprf(ALICE, b"x" * 32)
+
+    proto2 = _system(max_failures=3)
+    proto2.register(ALICE, PW1)
+    for i in range(3):
+        y, nonce = proto2.rate_limiter.evaluate_poprf(ALICE, f"guess-{i}".encode())
+        assert len(y) == 32
+        assert len(nonce) == 16
+    assert proto2.rate_limiter.users[ALICE].failures == 3
+    assert proto2.rate_limiter.is_locked(ALICE)
+    with pytest.raises(PermissionError):
+        proto2.rate_limiter.evaluate_poprf(ALICE, b"x" * 32)
+    assert not proto2.login(ALICE, PW1)  # locked at the POPRF, even for the right password
+
+
+def test_4d_replayed_successful_tag_and_nonce_fail_and_do_not_reset():
+    """A captured successful T with its nonce fails on reuse (nonces are
+    single-use) and does not reset the failure counter; a nonce also
+    expires when a new session opens."""
+    proto = _system(max_failures=10)
+    proto.register(ALICE, PW1)
+    client = PoprfClient(proto.rate_limiter.evaluate_poprf)
+
+    t, c, v, nonce = proto.server.prepare_login(ALICE, PW1, client)
+    assert len(nonce) == 16
+    assert proto.rate_limiter.check_login(ALICE, nonce, c, v, t)
+    assert proto.rate_limiter.users[ALICE].failures == 0
+
+    # Immediate reuse: the nonce was consumed by the successful check.
+    assert not proto.rate_limiter.check_login(ALICE, nonce, c, v, t)
+    assert proto.rate_limiter.users[ALICE].failures == 0
+
+    # A fresh failure moves the counter; replay still fails and leaves it.
+    assert not proto.login(ALICE, WRONG1)
+    assert proto.rate_limiter.users[ALICE].failures == 1
+    assert not proto.rate_limiter.check_login(ALICE, nonce, c, v, t)
+    assert proto.rate_limiter.users[ALICE].failures == 1
+
+    # A new session supersedes (expires) a still-pending nonce.
+    t2, c2, v2, nonce2 = proto.server.prepare_login(ALICE, PW1, client)
+    proto.rate_limiter.evaluate_poprf(ALICE, b"another-guess")
+    assert not proto.rate_limiter.check_login(ALICE, nonce2, c2, v2, t2)
+    assert proto.rate_limiter.users[ALICE].failures == 3
+
+
+def test_4e_out_of_range_c_and_wrong_length_rec_fail_without_raising():
+    """Malformed records: c negative / beyond the current epoch and
+    wrong-length Rec return False from login, never raise."""
+    proto = _system(max_failures=20)
+    proto.register(ALICE, PW1)
+    proto.rotate()
+    proto.rotate()
+    original = copy.deepcopy(proto.server.records[ALICE])
+
+    for bad_c in (-1, proto.rate_limiter.epoch + 1, 999):
+        record = copy.deepcopy(original)
+        record.c = bad_c
+        proto.server.records[ALICE] = record
+        assert not proto.login(ALICE, PW1)
+
+    for bad_rec in (b"", b"short", b"\x00" * 31, b"\x00" * 33):
+        record = copy.deepcopy(original)
+        record.rec = bad_rec
+        proto.server.records[ALICE] = record
+        assert not proto.login(ALICE, PW1)
+
+    proto.server.records[ALICE] = original
+    assert proto.login(ALICE, PW1)
+
+
+def test_4f_state_loss_and_reregistration_fail_closed_for_old_record():
+    """If R's per-user state is lost and the user re-registers (fresh random
+    version), a restored old record — old v, re-masked — no longer logs in."""
+    proto = _system(max_failures=10)
+    proto.register(ALICE, PW1)
+    old_record = copy.deepcopy(proto.server.records[ALICE])
+    tokens_seen = _capture_rotation_tokens(proto)
+    proto.rotate()
+
+    restored = copy.deepcopy(old_record)
+    for token in tokens_seen:
+        restored.rec = _xor(restored.rec, mask_g(token, restored.uid, restored.v))
+
+    proto.rate_limiter.users.clear()  # R loses all per-user state
+    proto.register(ALICE, PW1)  # same password, but a new random version/record
+    current_record = copy.deepcopy(proto.server.records[ALICE])
+    assert current_record.v != old_record.v
+    assert proto.rate_limiter.users[ALICE].version == current_record.v
+
+    proto.server.records[ALICE] = restored  # old v, re-masked to current epoch
+    assert not proto.login(ALICE, PW1)
+
+    proto.server.records[ALICE] = current_record
+    assert proto.login(ALICE, PW1)
 
 
 # 5. Hiding after S compromise ----------------------------------------------------
@@ -260,7 +449,7 @@ def test_6_healing_after_r_compromise_old_r_plus_new_s_cannot_crack():
     # the masks the old R state can compute.
     record = stolen_s_new.records[ALICE]
     x = argon2id_hash(PW1, record.salt, stolen_s_new.argon_params)
-    y = stolen_r_old.evaluate_poprf(ALICE, x)  # k_R never rotates
+    y = stolen_r_old.poprf.evaluate(ALICE, x)  # offline with stolen k_R (never rotates)
     candidate = _xor(record.rec, stolen_s_new.compute_h(ALICE, x, y))
     partial_mask = combined_mask(stolen_r_old.epoch_keys, record.c, e0, ALICE, record.v)
     assert candidate != partial_mask
@@ -304,13 +493,17 @@ class _RecordingRateLimiter:
         self.calls.append(("evaluate_poprf", (uid, x)))
         return self._inner.evaluate_poprf(uid, x)
 
+    def evaluate_poprf_for_registration(self, uid, x):
+        self.calls.append(("evaluate_poprf_for_registration", (uid, x)))
+        return self._inner.evaluate_poprf_for_registration(uid, x)
+
     def begin_registration(self, uid):
         self.calls.append(("begin_registration", (uid,)))
         return self._inner.begin_registration(uid)
 
-    def check_login(self, uid, c, v, t):
-        self.calls.append(("check_login", (uid, c, v, t)))
-        return self._inner.check_login(uid, c, v, t)
+    def check_login(self, uid, nonce, c, v, t):
+        self.calls.append(("check_login", (uid, nonce, c, v, t)))
+        return self._inner.check_login(uid, nonce, c, v, t)
 
     def rotate(self):
         self.calls.append(("rotate", ()))
@@ -321,6 +514,9 @@ class _RecordingRateLimiter:
 
 
 def _stored_bytes(obj, _seen=None):
+    """Every bytes value in obj's whole object graph: all attributes
+    (``__dict__`` and ``__slots__``) recursively, through dicts, lists,
+    tuples and sets."""
     if _seen is None:
         _seen = set()
     if id(obj) in _seen:
@@ -339,9 +535,18 @@ def _stored_bytes(obj, _seen=None):
         for item in obj:
             out += _stored_bytes(item, _seen)
         return out
+    out = []
     if hasattr(obj, "__dict__"):
-        return _stored_bytes(vars(obj), _seen)
-    return []
+        out += _stored_bytes(vars(obj), _seen)
+    for slot in getattr(type(obj), "__slots__", ()) or ():
+        if slot in ("__dict__", "__weakref__"):
+            continue
+        try:
+            value = getattr(obj, slot)
+        except AttributeError:
+            continue
+        out += _stored_bytes(value, _seen)
+    return out
 
 
 def test_8_rate_limiter_never_sees_password_and_x_only_in_poprf_stand_in():
@@ -361,13 +566,16 @@ def test_8_rate_limiter_never_sees_password_and_x_only_in_poprf_stand_in():
 
     saw_x_in_evaluate = False
     for name, args in proxy.calls:
+        # Both POPRF entry points are the stand-in's one leak (enrollment
+        # and login sessions); see x only there, never elsewhere.
+        is_poprf = name.startswith("evaluate_poprf")
         for arg in args:
             if not isinstance(arg, (bytes, bytearray)):
                 continue
             assert PW1 not in bytes(arg)  # the password never reaches R
-            if name == "evaluate_poprf" and bytes(arg) == x_correct:
+            if is_poprf and bytes(arg) == x_correct:
                 saw_x_in_evaluate = True
-            if name != "evaluate_poprf":
+            if not is_poprf:
                 assert x_correct not in bytes(arg)
     # The one unavoidable leak of the NON-OBLIVIOUS stand-in: evaluate()
     # receives x in the clear. A real PQ POPRF (LeOPaRd/Pool) removes it —

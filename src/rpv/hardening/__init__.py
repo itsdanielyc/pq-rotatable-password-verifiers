@@ -12,6 +12,7 @@ from .onion import (
     WebServer,
     combined_mask,
     compute_h,
+    compute_login_tag,
     mask_g,
 )
 
@@ -27,5 +28,6 @@ __all__ = [
     "WebServer",
     "combined_mask",
     "compute_h",
+    "compute_login_tag",
     "mask_g",
 ]
