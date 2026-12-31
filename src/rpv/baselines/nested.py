@@ -50,8 +50,9 @@ Deviations and simplifications relative to Figure 3 of the paper:
   plaintext comparisons use hmac.compare_digest.
 
 SchemeInfo flags: ciphertext-dependent (per-record header/token);
-not post-quantum (security rests on AES-GCM; tokens expose per-record
-body keys); integrity claimed and provided by AE tags plus the PRG pad
+post-quantum (symmetric only: AES-256-GCM and an HMAC-SHA256 PRG keep
+about 128-bit security under Grover; tokens expose each new per-record
+body key by design while the history key stays secret); integrity claimed and provided by AE tags plus the PRG pad
 check; unidirectional (a token wraps the old body key inside a history
 layer encrypted under a fresh key the DB does not hold, so it cannot be
 used to move a record back to an older epoch).

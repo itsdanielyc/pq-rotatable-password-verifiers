@@ -60,6 +60,10 @@ def _time_batches(fn, repeats: int) -> list[float]:
     return times
 
 
+class SanityError(RuntimeError):
+    """A scheme stopped verifying honest records; the benchmark must not continue."""
+
+
 def _spread(elapsed_batches: list[float], n: int) -> list[float]:
     return [min(elapsed_batches) / n * 1000.0, max(elapsed_batches) / n * 1000.0]
 
@@ -74,7 +78,7 @@ def bench_scheme(scheme, n: int, repeats: int) -> dict:
     )
     records = [scheme.protect(key, uid, x) for uid, x in users]
     if not all(scheme.verify(key, uid, x, r) for (uid, x), r in zip(users, records)):
-        raise RuntimeError(f"{scheme.info.name}: fresh records failed to verify")
+        raise SanityError(f"{scheme.info.name}: fresh records failed to verify")
 
     verify_times = _time_batches(
         lambda: [scheme.verify(key, uid, x, r) for (uid, x), r in zip(users, records)],
@@ -142,7 +146,9 @@ def bench_scheme(scheme, n: int, repeats: int) -> dict:
         if not all(
             scheme.verify(cur_key, uid, x, r) for (uid, x), r in zip(users, rot_records)
         ):
-            raise RuntimeError("records failed to verify after 10 rotations")
+            raise SanityError(
+                f"{scheme.info.name}: records failed to verify after 10 rotations"
+            )
         v10_times = _time_batches(
             lambda: [
                 scheme.verify(cur_key, uid, x, r)
@@ -153,6 +159,8 @@ def bench_scheme(scheme, n: int, repeats: int) -> dict:
         result["verify_after_10_rotations_ms_per_record"] = _median_ms_per_record(
             v10_times, n
         )
+    except SanityError:
+        raise  # a broken scheme must fail the run, not become a table footnote
     except RotationNotSupported:
         pass  # honest n/a: this scheme cannot rotate without the password
     except Exception as e:  # e.g. a scheme whose update bound is < 10
@@ -218,13 +226,14 @@ def _fmt(value) -> str:
 
 def print_markdown_table(results: list[dict], argon: dict) -> None:
     print()
-    print("| Scheme | Protect ms/rec | Verify ms/rec | KH rotate ms/rec | "
+    print("| Scheme | Records | Protect ms/rec | Verify ms/rec | KH rotate ms/rec | "
           "DB rotate ms/rec | Record B | Token B/rec | Token B/rotation | "
           "Verify after 10 rot ms/rec |")
-    print("|---|---|---|---|---|---|---|---|---|")
+    print("|---|---|---|---|---|---|---|---|---|---|")
     for r in results:
         print(
             f"| {r['name']} "
+            f"| {r['n_records']} "
             f"| {_fmt(r['protect_ms_per_record'])} "
             f"| {_fmt(r['verify_ms_per_record'])} "
             f"| {_fmt(r['kh_rotation_ms_per_record'])} "

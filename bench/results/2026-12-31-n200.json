@@ -28,9 +28,9 @@
       "label": "OWASP_MIN"
     },
     "repeats": 5,
-    "mean_ms": 31.475620064884424,
-    "median_ms": 30.296199955046177,
-    "min_ms": 27.703700121492147
+    "mean_ms": 27.4944799952209,
+    "median_ms": 28.32349995151162,
+    "min_ms": 25.16149985603988
   },
   "schemes": [
     {
@@ -44,15 +44,15 @@
         "notes": "No rotation mechanism exists, so ciphertext_independent and unidirectional are False (there is no token at all). integrity is True because verify recomputes the HMAC and compares in constant time; any tampered, truncated or extended record fails that comparison. post_quantum is False: there is no update mechanism to be quantum-resistant, and rotation would require presenting the password (to recompute x) at the KH."
       },
       "n_records": 200,
-      "protect_ms_per_record": 0.002320499625056982,
+      "protect_ms_per_record": 0.0023149990011006594,
       "protect_ms_min_max": [
-        0.0023150001652538776,
-        0.002335000317543745
+        0.0020825001411139965,
+        0.002414500340819359
       ],
-      "verify_ms_per_record": 0.0024794996716082096,
+      "verify_ms_per_record": 0.0024624995421618223,
       "verify_ms_min_max": [
-        0.002429001033306122,
-        0.0044854998122900724
+        0.002386999549344182,
+        0.002471000188961625
       ],
       "record_bytes_mean": 32.0,
       "kh_rotation_ms_per_record": null,
@@ -74,22 +74,22 @@
         "notes": "ciphertext_independent is False: header() is the whole record and tokens() produces one freshly encrypted record per row. integrity is True: AES-GCM authentication tags reject any tampered, truncated or extended record. unidirectional is True in the narrow sense that a token (a record under the new key) cannot be turned back into a record under an old key without that old key and knowledge of x; note however that the KH itself performs the re-encryption and sees x, which is the weakness this baseline is meant to expose. post_quantum is True: rotation uses only AES-256-GCM, which keeps about 128-bit security against Grover's algorithm (NIST PQC FAQ); no public-key assumption is involved."
       },
       "n_records": 200,
-      "protect_ms_per_record": 0.0028369994834065437,
+      "protect_ms_per_record": 0.0015255005564540625,
       "protect_ms_min_max": [
-        0.0028124998789280653,
-        0.002880999818444252
+        0.0014985003508627415,
+        0.00155150075443089
       ],
-      "verify_ms_per_record": 0.0023845001123845577,
+      "verify_ms_per_record": 0.0019320007413625715,
       "verify_ms_min_max": [
-        0.0019034999422729015,
-        0.0033599999733269215
+        0.0019149994477629664,
+        0.0019429996609687807
       ],
       "record_bytes_mean": 70.45,
-      "kh_rotation_ms_per_record": 0.002889500465244055,
-      "db_rotation_ms_per_record": 4.849978722631931e-05,
+      "kh_rotation_ms_per_record": 0.00534999999217689,
+      "db_rotation_ms_per_record": 8.450006134808064e-05,
       "token_bytes_per_record_mean": 70.45,
       "token_bytes_per_rotation": 14090,
-      "verify_after_10_rotations_ms_per_record": 0.0019815005362033844,
+      "verify_after_10_rotations_ms_per_record": 0.001763500040397048,
       "rotation_supported": true,
       "error": null
     },
@@ -104,22 +104,22 @@
         "notes": "ciphertext_independent is False: header() returns the per-record header and tokens() returns one token per record. post_quantum is True: the construction is symmetric only (AES-256-GCM and an HMAC-SHA256 PRG), which Grover's algorithm weakens to about 128-bit security; tokens disclose each new per-record body key to the DB by design (the history key stays secret). integrity is True: every layer is AE-authenticated and the PRG pad is verified, so tampering is rejected. unidirectional is True: the token wraps the old body key in a history layer under a fresh key the DB never receives. Bounded: supports at most max_updates rotations (default 50); record length is constant up to that bound, then tokens() raises UpdateBoundExceeded. Tokens reveal the old payload length, hence approximately the age of a record, to the DB (the paper's update-independence/confidentiality trade-off)."
       },
       "n_records": 200,
-      "protect_ms_per_record": 0.58761449996382,
+      "protect_ms_per_record": 0.5152284994255751,
       "protect_ms_min_max": [
-        0.5246034997981042,
-        0.6197134999092668
+        0.48798250034451485,
+        0.5433784995693713
       ],
-      "verify_ms_per_record": 0.5906775000039488,
+      "verify_ms_per_record": 0.4844859999138862,
       "verify_ms_min_max": [
-        0.4870415001641959,
-        0.6602085009217262
+        0.4832345002796501,
+        0.5082544998731464
       ],
       "record_bytes_mean": 6461.45,
-      "kh_rotation_ms_per_record": 0.009533000411465764,
-      "db_rotation_ms_per_record": 0.5681944999378175,
+      "kh_rotation_ms_per_record": 0.008165000472217798,
+      "db_rotation_ms_per_record": 0.4781164997257292,
       "token_bytes_per_record_mean": 326.9,
       "token_bytes_per_rotation": 65380,
-      "verify_after_10_rotations_ms_per_record": 0.44449849985539913,
+      "verify_after_10_rotations_ms_per_record": 0.4452550003770739,
       "rotation_supported": true,
       "error": null
     },
@@ -134,22 +134,22 @@
         "notes": "Plain-LWE re-randomising UE; chained keys; noise-limited updates (designed for <=10); prototype, security level is an unchecked estimate."
       },
       "n_records": 20,
-      "protect_ms_per_record": 29.66520000481978,
+      "protect_ms_per_record": 28.19411000236869,
       "protect_ms_min_max": [
-        28.577499999664724,
-        31.104945007245988
+        27.083595003932714,
+        29.820620000828058
       ],
-      "verify_ms_per_record": 4.882140003610402,
+      "verify_ms_per_record": 4.392150009516627,
       "verify_ms_min_max": [
-        4.388274997472763,
-        5.049850000068545
+        4.208834993187338,
+        4.851230001077056
       ],
       "record_bytes_mean": 1049600.0,
-      "kh_rotation_ms_per_record": 0.0007500057108700275,
-      "db_rotation_ms_per_record": 36.87617500545457,
+      "kh_rotation_ms_per_record": 0.0005999929271638393,
+      "db_rotation_ms_per_record": 34.8193550016731,
       "token_bytes_per_record_mean": 22884.0,
       "token_bytes_per_rotation": 22884,
-      "verify_after_10_rotations_ms_per_record": 5.186885001603514,
+      "verify_after_10_rotations_ms_per_record": 4.519319999963045,
       "rotation_supported": true,
       "error": null
     },
@@ -164,22 +164,22 @@
         "notes": "One public token for all records: the new epoch number (8 bytes); apply() needs no key and only drops slots below that epoch. Integrity: DEM AES-GCM tag plus a per-slot HMAC under d, so any tampered byte (including in inactive slots) is rejected; verify() accepts only records whose first slot epoch is the key's epoch. Known weakness: a record snapshot taken at epoch e0 still contains slots for epochs < e0+window, so anyone later holding an epoch t private key (t < e0+window) can decapsulate that stolen copy offline and recover d and x -- the database dropping slots does not affect stolen copies, so protection against 'old snapshot + later key' is weaker than token-based updatable encryption. Records also expire window epochs after protect/refresh unless the KH refresh()es them. Integrity ASSUMES THE EPOCH PUBLIC KEYS ARE KEPT SECRET by the key holder and offline root: anyone holding the public key of the current epoch can choose its own d and build a record that verifies (and refresh() would extend it). So the public keys must never be given to the database or registration services, and a key-holder compromise at epoch e allows forging records that verify for epochs up to e+window-1 (integrity heals only after the window). Rollback of password changes is not prevented (needs key-holder state, see research/02-threat-model.md section 4.3)."
       },
       "n_records": 200,
-      "protect_ms_per_record": 0.8217395003885031,
+      "protect_ms_per_record": 0.6041609996464103,
       "protect_ms_min_max": [
-        0.8073440007865429,
-        0.8336805005092174
+        0.5639749998226762,
+        0.6716850004158914
       ],
-      "verify_ms_per_record": 0.17701699980534613,
+      "verify_ms_per_record": 0.13087550061754882,
       "verify_ms_min_max": [
-        0.16313850064761937,
-        0.21546199917793274
+        0.10180799989029765,
+        0.13831600081175566
       ],
       "record_bytes_mean": 14094.0,
-      "kh_rotation_ms_per_record": 4.249974153935909e-05,
-      "db_rotation_ms_per_record": 0.010116000194102526,
+      "kh_rotation_ms_per_record": 4.00003045797348e-05,
+      "db_rotation_ms_per_record": 0.010064999805763364,
       "token_bytes_per_record_mean": 8.0,
       "token_bytes_per_rotation": 8,
-      "verify_after_10_rotations_ms_per_record": 0.13134350068867207,
+      "verify_after_10_rotations_ms_per_record": 0.08754850015975535,
       "rotation_supported": true,
       "error": null
     },
@@ -191,25 +191,25 @@
         "post_quantum": true,
         "integrity": true,
         "unidirectional": false,
-        "notes": "Integrity comes from exact recomputation: verify rebuilds the one record the key holder expects for (uid, x) -- deterministic encryption at the record's creation epoch, then the deterministic public update for every token up to the key's epoch -- and compares byte for byte, so any tampered, skipped or wrongly updated record is rejected however it decrypts. unidirectional is False because the base LWEUE update is bi-directional (a reverse token exists); a unidirectional base scheme with deterministic updates would make it True. Forward-security cost: the key carries every epoch's LWEUE key and token (redundant secrecy -- old s values follow from the current s and the tokens, s_old = s_new - ds) so that if the key holder is compromised at epoch e, old database snapshots from any epoch <= e are exposed. Verify cost grows linearly with the epochs since a record was created or refreshed; refresh() at login keeps it small."
+        "notes": "Integrity comes from exact recomputation: verify rebuilds the one record the key holder expects for (uid, x) -- deterministic encryption at the record's creation epoch, then the deterministic public update for every token up to the key's epoch -- and compares byte for byte, so any tampered, skipped or wrongly updated record is rejected however it decrypts. unidirectional is False because the base LWEUE update is bi-directional (a reverse token exists); a unidirectional base scheme with deterministic updates would make it True. Forward-security cost: the key carries every epoch's LWEUE key and token (redundant secrecy -- old s values follow from the current s and the tokens, s_old = s_new - ds) so that if the key holder is compromised at epoch e, old database snapshots from any epoch <= e are exposed. Verify cost grows linearly with the epochs since a record was created or refreshed; refresh() at login keeps it small. Not prevented: rollback -- a database that keeps an old record and applies the later tokens it receives produces a valid record for the OLD password after a password change (needs key-holder state, research/02-threat-model.md section 4.3). Determinism leak: resetting to the same password within an epoch yields a byte-identical record. Deployment precondition: database and key holder must use the same public matrix A and the same sampler (pinned NumPy PCG64 streams), or honest records stop verifying. Verification never decrypts, so it is unaffected by LWEUE's update bound, but records updated past that bound may no longer be decryptable."
       },
       "n_records": 8,
-      "protect_ms_per_record": 34.44497499731369,
+      "protect_ms_per_record": 27.092412492493168,
       "protect_ms_min_max": [
-        33.04256248520687,
-        35.56772498995997
+        25.948137510567904,
+        28.394887485774234
       ],
-      "verify_ms_per_record": 35.33215000061318,
+      "verify_ms_per_record": 26.85813751304522,
       "verify_ms_min_max": [
-        33.467562519945204,
-        38.03948752465658
+        25.698475015815347,
+        27.258300018729642
       ],
       "record_bytes_mean": 1049609.0,
-      "kh_rotation_ms_per_record": 0.003249995643272996,
-      "db_rotation_ms_per_record": 41.19019999052398,
+      "kh_rotation_ms_per_record": 0.0032625102903693914,
+      "db_rotation_ms_per_record": 33.54898749967106,
       "token_bytes_per_record_mean": 22884.0,
       "token_bytes_per_rotation": 22884,
-      "verify_after_10_rotations_ms_per_record": 444.9443249905016,
+      "verify_after_10_rotations_ms_per_record": 355.5573999765329,
       "rotation_supported": true,
       "error": null
     }
