@@ -58,7 +58,7 @@ class AesPepper:
     info = SchemeInfo(
         name="AES pepper (encrypted pepper, KH re-encrypts)",
         ciphertext_independent=False,
-        post_quantum=False,
+        post_quantum=True,
         integrity=True,
         unidirectional=True,
         notes=(
@@ -71,8 +71,9 @@ class AesPepper:
             "without that old key and knowledge of x; note however that "
             "the KH itself performs the re-encryption and sees x, which is "
             "the weakness this baseline is meant to expose. "
-            "post_quantum is False: there is no quantum-resistant update "
-            "mechanism; security rests on AES-GCM keys held by the KH."
+            "post_quantum is True: rotation uses only AES-256-GCM, which "
+            "keeps about 128-bit security against Grover's algorithm (NIST "
+            "PQC FAQ); no public-key assumption is involved."
         ),
     )
 

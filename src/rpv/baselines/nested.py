@@ -238,15 +238,17 @@ class NestedUE:
     info = SchemeInfo(
         name="Nested UE (BEKS20, AES-GCM)",
         ciphertext_independent=False,
-        post_quantum=False,
+        post_quantum=True,
         integrity=True,
         unidirectional=True,
         notes=(
             "ciphertext_independent is False: header() returns the "
             "per-record header and tokens() returns one token per record. "
-            "post_quantum is False: the construction is symmetric "
-            "(AES-GCM/HMAC PRG) and tokens disclose per-record body keys "
-            "to the DB. integrity is True: every layer is AE-authenticated "
+            "post_quantum is True: the construction is symmetric only "
+            "(AES-256-GCM and an HMAC-SHA256 PRG), which Grover's algorithm "
+            "weakens to about 128-bit security; tokens disclose each new "
+            "per-record body key to the DB by design (the history key stays "
+            "secret). integrity is True: every layer is AE-authenticated "
             "and the PRG pad is verified, so tampering is rejected. "
             "unidirectional is True: the token wraps the old body key in "
             "a history layer under a fresh key the DB never receives. "

@@ -162,3 +162,49 @@ def test_hmacpepper_uid_encoding_unambiguous():
     r1 = scheme.protect(k, b"ab", x)
     r2 = scheme.protect(k, b"a", b"b" + x[:31])
     assert r1 != r2
+
+
+def test_scheme_info_flags():
+    from rpv.baselines.aes_pepper import AesPepper
+    from rpv.baselines.hmac_pepper import HmacPepper
+    from rpv.baselines.nested import NestedUE
+
+    def flags(s):
+        i = s.info
+        return (i.ciphertext_independent, i.post_quantum, i.integrity, i.unidirectional)
+
+    assert flags(HmacPepper()) == (False, False, True, False)
+    assert flags(AesPepper()) == (False, True, True, True)
+    assert flags(NestedUE()) == (False, True, True, True)
+
+
+def test_nested_db_view_cannot_open_history():
+    """Regression: nothing the DB sees (tokens, records) decrypts the history layer.
+
+    The DB learns each new body key from the token by design; the history key
+    that wraps the previous body key must never be among the values it sees.
+    """
+    from rpv.baselines import nested as nm
+
+    s = nm.NestedUE()
+    keys = [s.keygen()]
+    x = os.urandom(32)
+    rec = s.protect(keys[0], b"alice", x)
+    seen_tokens = []
+    for _ in range(3):
+        keys.append(s.keygen())
+        tok = s.tokens(keys[-2], keys[-1], [s.header(rec)])[0]
+        seen_tokens.append(tok)
+        rec = s.apply(tok, rec)
+    candidate_keys = []
+    for tok in seen_tokens:
+        _hdr, ct_history, _plen, k0ae, s0, _uid = nm._unpack_token(tok)
+        candidate_keys += [k0ae, s0]
+    for tok in seen_tokens:
+        _hdr, ct_history, _plen, _k0ae, _s0, uid = nm._unpack_token(tok)
+        for k in candidate_keys:
+            with pytest.raises(Exception):
+                nm._decrypt(k, ct_history, uid)
+    db_view = b"".join(seen_tokens) + rec
+    assert x not in db_view
+    assert s.verify(keys[-1], b"alice", x, rec)
