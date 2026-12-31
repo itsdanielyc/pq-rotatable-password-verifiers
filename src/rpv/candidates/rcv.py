@@ -150,7 +150,18 @@ class RecomputeVerifier:
             "the key holder is compromised at epoch e, old database "
             "snapshots from any epoch <= e are exposed. Verify cost grows "
             "linearly with the epochs since a record was created or "
-            "refreshed; refresh() at login keeps it small."
+            "refreshed; refresh() at login keeps it small. "
+            "Not prevented: rollback -- a database that keeps an old record "
+            "and applies the later tokens it receives produces a valid "
+            "record for the OLD password after a password change (needs "
+            "key-holder state, research/02-threat-model.md section 4.3). "
+            "Determinism leak: resetting to the same password within an "
+            "epoch yields a byte-identical record. Deployment precondition: "
+            "database and key holder must use the same public matrix A and "
+            "the same sampler (pinned NumPy PCG64 streams), or honest "
+            "records stop verifying. Verification never decrypts, so it is "
+            "unaffected by LWEUE's update bound, but records updated past "
+            "that bound may no longer be decryptable."
         ),
     )
 
