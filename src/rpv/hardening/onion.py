@@ -214,6 +214,28 @@ class RateLimiter:
         state = self.users.get(_as_bytes(uid))
         return state is not None and state.failures >= self.max_consecutive_failures
 
+    def _spend_attempt(self, uid_b: bytes, *, require_known: bool) -> _UserState | None:
+        """Charge one POPRF attempt for uid_b (lock check + counters).
+
+        A known uid is charged one failure (and refused when locked);
+        an unknown uid is refused when ``require_known`` (login path) or
+        charges only the ``poprf_evaluations`` counter when not
+        (registration path, where no per-user state exists yet).
+        """
+        state = self.users.get(uid_b)
+        if state is None:
+            if require_known:
+                raise PermissionError(f"POPRF refused: unknown uid {uid_b!r}")
+            self.poprf_evaluations += 1
+            return None
+        if state.failures >= self.max_consecutive_failures:
+            if require_known:
+                raise PermissionError(f"POPRF refused: uid {uid_b!r} is locked")
+            raise PermissionError("uid is locked")
+        state.failures += 1
+        self.poprf_evaluations += 1
+        return state
+
     def evaluate_poprf(self, uid: bytes, x: bytes) -> tuple[bytes, bytes]:
         """Open a login session: answer one POPRF query and return (y, nonce).
 
@@ -225,15 +247,10 @@ class RateLimiter:
         stand-in this is the one place R sees x.
         """
         uid_b = _as_bytes(uid)
-        state = self.users.get(uid_b)
-        if state is None:
-            raise PermissionError(f"POPRF refused: unknown uid {uid_b!r}")
-        if state.failures >= self.max_consecutive_failures:
-            raise PermissionError(f"POPRF refused: uid {uid_b!r} is locked")
-        state.failures += 1
+        state = self._spend_attempt(uid_b, require_known=True)
+        assert state is not None
         nonce = secrets.token_bytes(_NONCE_LEN)
         state.session_nonce = nonce
-        self.poprf_evaluations += 1
         y = self.poprf.evaluate(uid_b, _as_bytes(x))
         return y, nonce
 
@@ -252,12 +269,7 @@ class RateLimiter:
         state must be durable — see research/04 section 3.
         """
         uid_b = _as_bytes(uid)
-        state = self.users.get(uid_b)
-        if state is not None:
-            if state.failures >= self.max_consecutive_failures:
-                raise PermissionError("uid is locked")
-            state.failures += 1
-        self.poprf_evaluations += 1
+        self._spend_attempt(uid_b, require_known=False)
         return self.poprf.evaluate(uid_b, _as_bytes(x))
 
     def begin_registration(self, uid: bytes) -> tuple[bytes, int, bytes]:
