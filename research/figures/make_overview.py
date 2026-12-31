@@ -33,7 +33,7 @@ rows = [
     ("Isogeny updatable encryption", "COM-UE 2024, DINE 2025", ["yes", "yes", "yes", "new", "yes", "0.5–22 KB"], None),
     ("Lattice updatable encryption", "LWEUE, Jiang 2020", ["yes", "yes", "yes", "yes", "BROKEN", "1 MB"], "broken"),
     ("EpochSlots", "NEW, built here", ["yes", "yes*", "yes", "yes", "yes", "14 KB"], "new"),
-    ("RCV (recompute check)", "NEW, built here", ["yes", "yes", "yes", "yes", "yes", "1 MB"], "new"),
+    ("ModuleRCV (recompute check)", "NEW, built here", ["yes", "yes", "yes", "yes", "yes", "4.6 KB"], "new"),
 ]
 x0, name_w, col_w = 4, 46, 18.3
 top = 111; head_h = 9.5; row_h = 6.6
@@ -68,7 +68,7 @@ ax.text(x0, ty, "Before this work, nothing ticked all five using well-studied po
         "Isogeny schemes come close but rest on new assumptions\n(and are slow, ~3.5 s, or fit only 28-byte secrets). "
         "The lattice scheme (LWEUE) looked like the answer, and it is the one we broke.", fontsize=11, color=INK, va="top", weight="bold")
 ax.text(x0, ty - 6.6, "* EpochSlots: every user's record must be refreshed by the key holder at least once per 12 rotations, "
-        "and that refresh does see the hash.   Classic schemes: only some have tamper protection.   1 MB per user is too big for real use.",
+        "and that refresh does see the hash.   Classic schemes: only some have tamper protection.   LWEUE: 1 MB per user.",
         fontsize=9.8, color=MUTED, va="top")
 
 # ---------- what we built ----------
@@ -82,13 +82,14 @@ cards = [
     ("2. EpochSlots", GOOD,
      "The practical fix. Built only from\nNIST-standard parts (ML-KEM-768,\nAES-GCM).\n\n"
      "One 8-byte update rotates every\nuser. Every tampering attempt\nrejected. 14 KB per user.\nRuns on an ordinary VPS."),
-    ("3. RCV", GOOD,
+    ("3. ModuleRCV", GOOD,
      "Repairs the broken lattice scheme\nwith a \"recompute and compare\"\ncheck, so tampering teaches the\n"
-     "attacker nothing (0 of 33 probes\naccepted).\n\nWorks, but 1 MB per user: needs a\nsmaller \"ring\" version (not built)."),
+     "attacker nothing. Module-LWE:\n4.6 KB per user, one-way updates,\nrekey without passwords.\n"
+     "Served by the rpv-keyholder\nHTTP service (any language)."),
     ("4. Groundwork", "#0969da",
      "• Security model: what \"secure\"\n   means here, and why rollback\n   needs key-holder state\n"
-     "• Literature map (what is solved)\n• OnionPHE: rate-limiting service\n   prototype (placeholder inside)\n"
-     "• Python package rpv: 6 schemes,\n   119 tests, benchmarks"),
+     "• Literature map (what is solved)\n• OnionPHE: rate limiter with a\n   post-quantum oblivious PRF\n"
+     "• Python package rpv: 7 schemes,\n   265 tests, benchmarks"),
 ]
 cw, gap = 36.5, 2.5
 for i, (title, colr, body) in enumerate(cards):

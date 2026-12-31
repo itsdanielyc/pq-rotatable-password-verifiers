@@ -98,15 +98,22 @@ step; `git log` shows which checker reviewed what).
 
 ## What is not done or not proven
 
+- **No independent human review.** All design and checking was done by AI
+  agents. Treat every construction here as unaudited.
 - **No formal security proofs.** Everything is an argument plus tests.
+- **ModuleRCV and OnionPHE parameters not run through the lattice
+  estimator** (ModuleRCV is sized by analogy to ML-DSA); no UC/QROM proof
+  for the garbled-circuit + ML-KEM OT combination.
 - **LWEUE security level not checked with the lattice estimator.**
   - The code aims at about 128-bit classical security, by analogy.
   - A checker's replica of the estimator's primal attack (2026-12-31; not
     in this repo) gave about 200-bit core-SVP.
   - Dual and hybrid attacks were not run.
-- **Python prototypes.** Timings show orders of magnitude only. Not for
-  production use: PCG64 sampling, and no constant-time guarantees beyond
-  `compare_digest`.
+- **Python prototypes.** Timings show orders of magnitude only. The older
+  prototypes (LWEUE, RCV) use PCG64 sampling; ModuleRCV and the GC-POPRF
+  use SHAKE/`secrets`. No constant-time guarantees beyond `compare_digest`.
+  The `rpv-keyholder` service (`src/rpv/service/`, docs in `docs/`) adds
+  production-style engineering around ModuleRCV, not a security audit.
 - **Not implemented:**
   - multi-recipient KEM compression for EpochSlots (about 4 KB per record).
 
@@ -117,7 +124,8 @@ step; `git log` shows which checker reviewed what).
 - `src/rpv/lattice/`: LWEUE.
 - `src/rpv/candidates/`: EpochSlots, RCV, ModuleRCV.
 - `src/rpv/attacks/`: the login-oracle attack.
-- `src/rpv/hardening/`: OnionPHE.
+- `src/rpv/hardening/`: OnionPHE and the garbled-circuit POPRF.
+- `src/rpv/service/`: the `rpv-keyholder` HTTP service.
 - `tests/`: `test_conformance.py` is the acceptance suite every scheme must
   pass.
 - `bench/run.py`: the benchmark; results are in `bench/results/`.
