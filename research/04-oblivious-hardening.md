@@ -38,7 +38,7 @@ point:
   a base curve is unknown. That hash is a recognised open problem. Boneh,
   Kogan and Woo: "there is no known way to construct a hash function that
   maps its inputs to uniformly sampled elements in an isogeny class, without
-  learning additional information" [BKW20]. Castryck, Panny and Vercauteren:
+  learning additional information about the output elements" [BKW20]. Castryck, Panny and Vercauteren:
   "how to hash into a supersingular isogeny graph without revealing a path
   to a known base curve … remains open both in the SIDH … and the CSIDH
   setting" [CPV20]. See also [BBD+24]. Meers and Riepel state that an
@@ -188,7 +188,7 @@ interface, because this architecture has two parties:
 Opened by the Olive scout, 2026-12-31, unless they appear in [01](01-novelty-and-prior-art.md):
 
 - [AB+25] Abdolmaleki, Baecker, Gerhart, Graf, Khalili, Rausch, Schröder. *Universally Composable Password-Hardened Encryption.* ASIACRYPT 2025. https://eprint.iacr.org/2025/1647
-- [ADDG24] Albrecht, Davidson, Deo, Gardham. *Crypto Dark Matter on the Torus.* EUROCRYPT 2024. https://eprint.iacr.org/2023/232
+- [ADDG24] Albrecht, Davidson, Deo, Gardham. *Crypto Dark Matter on the Torus: Oblivious PRFs from shallow PRFs and TFHE.* EUROCRYPT 2024. https://eprint.iacr.org/2023/232
 - [AMP19] Alamati, Montgomery, Patranabis. *Symmetric Primitives with Structured Secrets.* CRYPTO 2019. https://eprint.iacr.org/2019/608
 - [BBD+24] Booher et al. *Failing to hash into supersingular isogeny graphs.* arXiv:2205.00135. https://arxiv.org/abs/2205.00135
 - [BGS25] Baecker, Gerhart, Schröder. *Password-Hardened Encryption Revisited.* ASIACRYPT 2025. https://eprint.iacr.org/2025/1453
@@ -196,6 +196,6 @@ Opened by the Olive scout, 2026-12-31, unless they appear in [01](01-novelty-and
 - [CHL22] Casacuberta, Hesse, Lehmann. *SoK: Oblivious Pseudorandom Functions.* https://eprint.iacr.org/2022/302
 - [CPV20] Castryck, Panny, Vercauteren. *Rational isogenies from irrational endomorphisms.* EUROCRYPT 2020. https://eprint.iacr.org/2019/1202
 - [HHM+24] Heimberger, Hennerbichler, Meisingseth, Ramacher, Rechberger. *OPRFs from Isogenies: Designs and Analysis.* AsiaCCS 2024. https://eprint.iacr.org/2023/639
-- [JWW22] Jia, Wu, Wang. *PW-Hero.* SRDS 2022. https://eprint.iacr.org/2022/792
+- [JWW22] Jia, Wu, Wang. *Reliable Password Hardening Service with Opt-Out* (the PW-Hero scheme). SRDS 2022. https://eprint.iacr.org/2022/792
 - [MR24] Meers, Riepel. *CCA Secure Updatable Encryption from Non-Mappable Group Actions.* PQCrypto 2024. https://eprint.iacr.org/2024/499
 - [Pythia], [PHE], [Pool], [LeOPaRd], [BP14], [BLMR13], [Poddar26]: see 01.

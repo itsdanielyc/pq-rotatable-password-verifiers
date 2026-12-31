@@ -71,7 +71,7 @@ random bit `b`. The adversary interacts with all oracles and outputs `b'`.
 
 *Excluded trivial wins.* Let `K*` be the set of epochs whose key is known
 or derivable (closure of `CorrK` under the corrupted tokens and the
-scheme's directionality, as in [LT18] and the Boyd et al. model). Let `C*`
+scheme's directionality, as in [LT18] and the model of Boyd et al. [BDGJ20]). Let `C*`
 be the epochs in which the adversary saw the challenge record (by `Snap`,
 or derivable from an earlier snapshot through corrupted tokens). The
 adversary must have `K* ∩ C* = ∅`, and must not call `Login(uid*, pw_0)` or
@@ -175,7 +175,9 @@ key-mismatch and key-reuse attacks on RLWE key exchange [Flu16], [DAR+17],
 [BGRR19], [QCD19], [QCZ+21]; key recovery under plaintext-checking attacks
 on CPA versions of NIST KEMs [BDH+19]; and the boundary search that turns
 learned noise into linear equations in the key, against "exact" FHE under
-IND-CPA^D [LM21], [CSBB24], [CCP+24]. Klooß, Lehmann and Rupp already argue
+IND-CPA^D [CSBB24], [CCP+24]. The IND-CPA^D notion itself comes from a
+passive attack on approximate CKKS, where decryption results reveal the
+noise directly [LM21]. Klooß, Lehmann and Rupp already argue
 that CPA-only UE lets the host "alter or inject ciphertexts arbitrarily"
 [KLR19]. Boneh et al. note that a decryption oracle lets an adversary probe
 UE ciphertext noise, but use this only to leak ciphertext age [BEKS20]. No
@@ -191,7 +193,7 @@ re-encryption scheme was found that is unidirectional, multi-hop and
 CCA-secure under standard assumptions. Lattice multi-hop schemes are
 HRA-secure, which assumes honestly re-encrypted ciphertexts and so does not
 model a database that writes records [WWXW25], [CCL+24], [YZD+25]. CCA2
-results are single-hop [SS24], [YZ26].
+results are single-hop: bounded CCA2 [SS24] and restricted CCA2 (rCCA2) [YZ26].
 
 **H2 (what a fix needs).** A defence must make every modified record
 rejected *regardless of whether its decryption changed*. A check after
@@ -225,6 +227,7 @@ See [01-novelty-and-prior-art.md](01-novelty-and-prior-art.md). Additional
 (opened by the Fern scout, 2026-12-31):
 
 - [AMP19] Alamati, Montgomery, Patranabis. *Symmetric Primitives with Structured Secrets.* CRYPTO 2019. https://eprint.iacr.org/2019/608
+- [BDGJ20] Boyd, Davies, Gjøsteen, Jiang. *Fast and Secure Updatable Encryption.* CRYPTO 2020. https://eprint.iacr.org/2019/1457
 - [BDH+19] Băetu, Durak, Huguenin-Dumittan, Talayhan, Vaudenay. *Misuse Attacks on Post-Quantum Cryptosystems.* EUROCRYPT 2019. https://eprint.iacr.org/2019/525
 - [BGRR19] Bauer, Gilbert, Renault, Rossi. *Assessment of the Key-Reuse Resilience of NewHope.* CT-RSA 2019. https://eprint.iacr.org/2019/075
 - [CCL+24] Cohen et al. *HRA-Secure Homomorphic Lattice-Based Proxy Re-Encryption with Tight Security.* ePrint 2024/681. https://eprint.iacr.org/2024/681
