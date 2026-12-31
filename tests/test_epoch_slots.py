@@ -155,3 +155,51 @@ def test_record_size_window_12(capsys):
     expected = 78 + 12 * 1168
     print(f"EpochSlots window=12 record size: {len(rec)} bytes (expected {expected})")
     assert len(rec) == expected
+
+
+_HDR = 78  # header length; see module docstring layout
+_SLOT = 1168
+
+
+def _with_slots(record: bytes, slots: list[bytes]) -> bytes:
+    hdr = bytearray(record[:_HDR])
+    hdr[17] = len(slots)
+    return bytes(hdr) + b"".join(slots)
+
+
+def _slots(record: bytes) -> list[bytes]:
+    body = record[_HDR:]
+    return [body[i : i + _SLOT] for i in range(0, len(body), _SLOT)]
+
+
+def test_trailing_slot_truncation_rejected():
+    s = EpochSlots(window=4)
+    k = s.keygen()
+    x = os.urandom(32)
+    r = s.protect(k, b"alice", x)
+    for keep in (1, 2, 3):
+        assert not s.verify(k, b"alice", x, _with_slots(r, _slots(r)[:keep]))
+
+
+def test_inactive_slot_swap_and_duplicate_rejected():
+    s = EpochSlots(window=4)
+    k = s.keygen()
+    x = os.urandom(32)
+    r = s.protect(k, b"alice", x)
+    sl = _slots(r)
+    assert not s.verify(k, b"alice", x, _with_slots(r, [sl[0], sl[2], sl[1], sl[3]]))
+    assert not s.verify(k, b"alice", x, _with_slots(r, sl[:3] + [sl[2]]))
+
+
+def test_refresh_rejects_tampered_inactive_slot_and_dem():
+    s = EpochSlots(window=4)
+    k = s.keygen()
+    x = os.urandom(32)
+    r = s.protect(k, b"alice", x)
+    bad_slot = bytearray(r)
+    bad_slot[_HDR + 2 * _SLOT + 5] ^= 1
+    bad_dem = bytearray(r)
+    bad_dem[40] ^= 1
+    for bad in (bad_slot, bad_dem):
+        with pytest.raises(ValueError):
+            s.refresh(k, b"alice", bytes(bad))

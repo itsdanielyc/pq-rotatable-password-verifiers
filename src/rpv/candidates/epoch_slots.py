@@ -88,9 +88,28 @@ def _slot_ad(uid: bytes, t: int) -> bytes:
     return b"rpv-es-slot" + uid + _u64(t)
 
 
-def _slot_mac(d: bytes, uid: bytes, start: int, t: int, kc: bytes, wrapped: bytes) -> bytes:
-    msg = b"rpv-es-slotmac" + _len_prefixed(uid) + _u64(start) + _u64(t) + kc + wrapped
+def _slot_mac(
+    d: bytes, uid: bytes, start: int, t: int, last: int, kc: bytes, wrapped: bytes
+) -> bytes:
+    # `last` (the final slot epoch) is invariant under apply(), which only drops
+    # slots from the front; binding it makes trailing-slot truncation detectable.
+    msg = (
+        b"rpv-es-slotmac" + _len_prefixed(uid) + _u64(start) + _u64(t) + _u64(last)
+        + kc + wrapped
+    )
     return hmac.new(d, msg, hashlib.sha256).digest()
+
+
+def _all_macs_ok(d: bytes, uid: bytes, parsed: "_Parsed") -> bool:
+    last = parsed.first + len(parsed.slots) - 1
+    ok = True
+    for i, slot in enumerate(parsed.slots):
+        kc = slot[:_KC_LEN]
+        wrapped = slot[_KC_LEN : _KC_LEN + _WRAPPED_LEN]
+        mac = slot[_KC_LEN + _WRAPPED_LEN :]
+        expected = _slot_mac(d, uid, parsed.start, parsed.first + i, last, kc, wrapped)
+        ok &= hmac.compare_digest(mac, expected)
+    return ok
 
 
 @dataclass(frozen=True)
@@ -165,6 +184,7 @@ def _make_slots(
     public_keys: tuple[mlkem.MLKEM768PublicKey, ...],
 ) -> list[bytes]:
     slots: list[bytes] = []
+    last = first + len(public_keys) - 1
     for i, pk in enumerate(public_keys):
         t = first + i
         ss, kc = pk.encapsulate()  # (shared secret, ciphertext)
@@ -172,7 +192,7 @@ def _make_slots(
         wrapped = AESGCM(w).encrypt(_WRAP_NONCE, d, _slot_ad(uid, t))
         if len(kc) != _KC_LEN or len(wrapped) != _WRAPPED_LEN:
             raise ValueError("unexpected ML-KEM/AES output length")
-        slots.append(kc + wrapped + _slot_mac(d, uid, start, t, kc, wrapped))
+        slots.append(kc + wrapped + _slot_mac(d, uid, start, t, last, kc, wrapped))
     return slots
 
 
@@ -218,7 +238,16 @@ class EpochSlots:
             "dropping slots does not affect stolen copies, so protection "
             "against 'old snapshot + later key' is weaker than token-based "
             "updatable encryption. Records also expire window epochs after "
-            "protect/refresh unless the KH refresh()es them."
+            "protect/refresh unless the KH refresh()es them. "
+            "Integrity ASSUMES THE EPOCH PUBLIC KEYS ARE KEPT SECRET by the key "
+            "holder and offline root: anyone holding the public key of the "
+            "current epoch can choose its own d and build a record that "
+            "verifies (and refresh() would extend it). So the public keys must "
+            "never be given to the database or registration services, and a "
+            "key-holder compromise at epoch e allows forging records that "
+            "verify for epochs up to e+window-1 (integrity heals only after "
+            "the window). Rollback of password changes is not prevented (needs "
+            "key-holder state, see research/02-threat-model.md section 4.3)."
         ),
     )
 
@@ -277,13 +306,8 @@ class EpochSlots:
         except ValueError:
             return False
         # Every slot (including inactive ones) must carry a valid MAC under d.
-        for i, slot in enumerate(parsed.slots):
-            t = parsed.first + i
-            kc = slot[:_KC_LEN]
-            wrapped = slot[_KC_LEN : _KC_LEN + _WRAPPED_LEN]
-            mac = slot[_KC_LEN + _WRAPPED_LEN :]
-            if not hmac.compare_digest(mac, _slot_mac(d, uid, parsed.start, t, kc, wrapped)):
-                return False
+        if not _all_macs_ok(d, uid, parsed):
+            return False
         try:
             pt = AESGCM(d).decrypt(parsed.dem_nonce, parsed.dem_ct, _dem_ad(uid, parsed.start))
         except InvalidTag:
@@ -346,12 +370,11 @@ class EpochSlots:
             raise ValueError("no slot for key epoch (record expired or not yet current)")
         slot = parsed.slots[idx]
         d = _recover_d(key.private_key, uid, key.epoch, slot)
-        kc = slot[:_KC_LEN]
-        wrapped = slot[_KC_LEN : _KC_LEN + _WRAPPED_LEN]
-        mac = slot[_KC_LEN + _WRAPPED_LEN :]
-        if not hmac.compare_digest(
-            mac, _slot_mac(d, uid, parsed.start, key.epoch, kc, wrapped)
-        ):
+        if not _all_macs_ok(d, uid, parsed):
             raise ValueError("slot MAC mismatch")
+        try:
+            AESGCM(d).decrypt(parsed.dem_nonce, parsed.dem_ct, _dem_ad(uid, parsed.start))
+        except InvalidTag as e:
+            raise ValueError("DEM authentication failed") from e
         slots = _make_slots(d, uid, parsed.start, key.epoch, key.public_keys)
         return _build(parsed.start, key.epoch, parsed.dem_nonce, parsed.dem_ct, slots)
