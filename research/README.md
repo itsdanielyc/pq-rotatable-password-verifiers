@@ -19,11 +19,16 @@ step; `git log` shows which checker reviewed what).
    [01](01-novelty-and-prior-art.md)
 3. **New result: login is a key-recovery oracle.** Every published
    post-quantum single-token updatable encryption scheme with one-way
-   updates is CPA-only. Used as a password verifier, such a scheme lets
-   anyone who can register recover the organisation's whole key from login
-   answers.
-   - Demonstrated against LWEUE: **30,724 logins at full parameters (about
-     2.5 minutes); exact key; victims' passwords cracked.**
+   updates is CPA-only, so it gives no guarantee when used as a password
+   verifier.
+   - For LWEUE, anyone who can register and write their own row recovers
+     the organisation's whole key from login answers: **30,724 logins at
+     full parameters (about 2.5 minutes); exact key; victims' passwords
+     cracked.**
+   - The attack needs several of the attacker's own records and about
+     `30·n` logins without lockout.
+   - It was not run against the other schemes. They share LWEUE's noisy
+     decryption, so it is expected to apply.
    - The technique is known (key-mismatch and IND-CPA^D attacks); the
      application to password verifiers was not found in the literature.
    - [02](02-threat-model.md), [03 §1](03-attack-and-candidates.md)
@@ -72,14 +77,17 @@ step; `git log` shows which checker reviewed what).
 
 - **No formal security proofs.** Everything is an argument plus tests.
 - **LWEUE security level not checked with the lattice estimator.**
-  - A checker's replica of its primal attack calculation gives about
-    200-bit classical core-SVP.
+  - The code aims at about 128-bit classical security, by analogy.
+  - A checker's replica of the estimator's primal attack (2026-12-31; not
+    in this repo) gave about 200-bit core-SVP.
   - Dual and hybrid attacks were not run.
 - **Python prototypes.** Timings show orders of magnitude only. Not for
   production use: PCG64 sampling, and no constant-time guarantees beyond
   `compare_digest`.
 - **Not implemented:**
-  - a ring/module-LWE version, which would make records about 100× smaller;
+  - a ring/module-LWE version, which would make records far smaller (an
+    ML-KEM-768 ciphertext is 1,088 B per 256-bit message; not derived for
+    a UE scheme);
   - a unidirectional lattice base for RCV;
   - multi-recipient KEM compression for EpochSlots (about 4 KB per record);
   - a real post-quantum POPRF for OnionPHE.

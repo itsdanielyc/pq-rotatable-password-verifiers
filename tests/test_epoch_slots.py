@@ -11,6 +11,8 @@ from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
+from cryptography.hazmat.primitives.asymmetric import mlkem
+
 from rpv.candidates.epoch_slots import EpochSlots
 
 X = os.urandom(32)
@@ -203,3 +205,18 @@ def test_refresh_rejects_tampered_inactive_slot_and_dem():
     for bad in (bad_slot, bad_dem):
         with pytest.raises(ValueError):
             s.refresh(k, b"alice", bytes(bad))
+
+
+def test_public_keys_allow_forgery_documented_limitation():
+    """KNOWN LIMITATION: anyone holding the epoch public keys can build a record
+    that verifies, for a password of their choice. Integrity therefore assumes the
+    public keys are kept secret by the root and key holder. If a future change
+    claims otherwise, this test must be updated deliberately."""
+    import dataclasses as _dc
+
+    s = EpochSlots(window=4)
+    k = s.keygen()
+    forger_key = _dc.replace(k, private_key=mlkem.MLKEM768PrivateKey.generate())  # no real private key
+    attacker_x = os.urandom(32)
+    forged = s.protect(forger_key, b"alice", attacker_x)  # uses only the public keys
+    assert s.verify(k, b"alice", attacker_x, forged)

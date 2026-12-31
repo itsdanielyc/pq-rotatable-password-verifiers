@@ -48,11 +48,22 @@ rather than corrupting the result.
 **What is new and what is not.** The technique is the known key-mismatch,
 plaintext-checking and IND-CPA^D boundary search (references in
 [02 §6](02-threat-model.md)). What is new is that *password verification
-hands this oracle to anyone who can register*. Every published post-quantum
-single-token UE scheme with one-way updates is CPA-only
-([01](01-novelty-and-prior-art.md)), so none of them can store password
-verifiers as published. **Integrity, or an exact-match verification, is a
-requirement, not an option.**
+hands this oracle to anyone who can register*.
+
+*Scope of the claim.* The attack is demonstrated against LWEUE only.
+
+- Every published post-quantum single-token UE scheme with one-way updates
+  is CPA-only ([01](01-novelty-and-prior-art.md)). CPA-only means no
+  integrity guarantee, not a demonstrated attack.
+- The other lattice schemes decrypt by rounding a noisy value, just like
+  LWEUE. So we *expect* the same boundary search to apply to them, but it
+  was not run against them.
+- The isogeny CCA schemes are a different case: they are CCA-secure, but
+  not one-way.
+
+The conclusion we can state is narrower: **a CPA-only noisy scheme gives
+no guarantee in this setting, and for LWEUE the key falls. Integrity, or
+an exact-match verification, is therefore a requirement, not an option.**
 
 **Against the two candidates below** the attack had no signal. At default
 parameters, 33 sampled single-bit perturbations each were all rejected. At
@@ -72,7 +83,9 @@ code review by Larch, not on a sandbox.
 `src/rpv/candidates/epoch_slots.py`.
 
 **Construction.** An offline root derives one ML-KEM-768 key pair per
-epoch. A record holds `x` under a random key `d` (AES-256-GCM, uid as
+epoch. The root, the key holder and the database are assumed to be
+separate trust domains. The prototype simulates all three in one object,
+which does not enforce that separation. A record holds `x` under a random key `d` (AES-256-GCM, uid as
 associated data), plus one *slot* per epoch in a window of `T` future
 epochs. Each slot wraps `d` for that epoch's public key, and carries an
 HMAC under `d` binding the uid, the epoch, and the window's last epoch.
@@ -139,7 +152,9 @@ whose updates can be derandomised.
    still do not expose current records only if the base is unidirectional.
 2. **Verification cost grows** with epochs since the record was created or
    last refreshed: 35 ms fresh, 445 ms after 10 epochs, in this prototype.
-   Records are refreshed at every successful login.
+   The deployment must call `refresh()` after each successful login and
+   store the result to keep the cost small. `verify()` does not do this
+   itself.
 3. **Determinism.** Resetting to the same password within an epoch produces
    an identical record. This is visible to the database, and is documented.
 4. **No rollback protection** (inherent; [02 §4.3](02-threat-model.md)).
@@ -156,8 +171,8 @@ Laptop, Intel Core (16 logical CPUs), Windows 11, Python 3.14.5,
 cryptography 51.0.1, NumPy 2.6.0. These are single-threaded **Python
 prototypes**, so compare orders of magnitude, not exact values. Median of
 5 timed batches after one warm-up batch. Argon2id at OWASP minimum
-parameters takes **24 ms** per hash, which dominates every login below
-except RCV's.
+parameters takes **about 24 ms** per hash (21–28 ms across runs). That
+dominates every login below except RCV's, which is about as slow.
 
 | Scheme | Single token | PQ update | Integrity | One-way | Record | Token per rotation | Verify | KH rotation work per record | DB update per record | Verify after 10 rotations |
 |---|---|---|---|---|---|---|---|---|---|---|
@@ -168,7 +183,19 @@ except RCV's.
 | **EpochSlots (A)**, T = 12 | yes (public) | yes | yes* | yes | 14.1 KB | 8 B once | 0.18 ms | 0 (refresh every T epochs: 0.6 ms) | 0.01 ms | 0.13 ms |
 | **RCV over LWEUE (B)** | yes | yes | yes | inherits (no) | 1.0 MB | 22.9 KB once | 35 ms | ~0 | 41 ms | 445 ms |
 
-\* assuming epoch public keys stay secret (§2).
+\* assuming epoch public keys stay secret (§2); see
+`test_public_keys_allow_forgery_documented_limitation`.
+
+"PQ update: yes" means the update mechanism uses only primitives believed
+post-quantum. For AES and Nested this is the Grover argument (NIST PQC
+FAQ); for EpochSlots it is ML-KEM-768 (FIPS 203). For LWEUE and RCV it is
+an LWE parameter estimate that was **not** checked with the lattice
+estimator (see [README](README.md)). These are arguments, not tests.
+
+The full-size attack figure is not part of the automated tests (they use
+n ≤ 64 to stay fast). Reproduce it with
+`uv run python -m rpv.attacks.login_oracle --n 1024`, which takes about
+3 minutes.
 
 LWEUE and RCV were measured on 20 and 8 records (1 MB each). The others
 used 200.
@@ -185,8 +212,11 @@ used 200.
   multi-recipient KEM [KKPP20], not implemented). It trades away
   protection of stolen snapshots within the window.
 - **Plain-LWE UE is impractically large** (1 MB per password). A
-  ring/module-LWE instantiation would cut this by roughly two orders of
-  magnitude. That is not implemented here, and is the obvious next step
+  ring/module-LWE instantiation would be much smaller. For scale, an
+  ML-KEM-768 ciphertext carries a 256-bit message in 1,088 bytes, which is
+  about 1,000× smaller. A module-LWE UE ciphertext would be somewhat larger
+  than that, because updates need noise headroom. This estimate has not
+  been derived for a concrete scheme. That is not implemented here, and is the obvious next step
   for RCV.
 
 ## 5. Where this leaves the research questions
