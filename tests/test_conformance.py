@@ -20,6 +20,7 @@ SCHEMES = [
     "rpv.lattice.lweue:LWEUE",
     "rpv.candidates.epoch_slots:EpochSlots",
     "rpv.candidates.rcv:RecomputeVerifier",
+    "rpv.candidates.mrcv:ModuleRCV",
 ]
 
 
