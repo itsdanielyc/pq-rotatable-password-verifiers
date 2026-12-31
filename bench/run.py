@@ -35,13 +35,15 @@ from rpv.baselines.nested import NestedUE  # noqa: E402
 from rpv.hashing import OWASP_MIN, argon2id_hash  # noqa: E402
 from rpv.interface import X_LEN, RotationNotSupported  # noqa: E402
 
-SCHEME_CLASSES = [HmacPepper, AesPepper, NestedUE]
-try:  # include the lattice scheme only if the parallel builder has landed it
-    from rpv.lattice.lweue import LWEUE
+from rpv.candidates.epoch_slots import EpochSlots  # noqa: E402
+from rpv.candidates.rcv import RecomputeVerifier  # noqa: E402
+from rpv.lattice.lweue import LWEUE  # noqa: E402
 
-    SCHEME_CLASSES.append(LWEUE)
-except (ImportError, AttributeError):
-    pass
+SCHEME_CLASSES = [HmacPepper, AesPepper, NestedUE, LWEUE, EpochSlots, RecomputeVerifier]
+
+# LWEUE-based records are about 1 MB each and slow to update, so these schemes
+# are measured on fewer records. The cap is recorded in each result.
+MAX_RECORDS = {LWEUE: 20, RecomputeVerifier: 8}
 
 
 def _median_ms_per_record(elapsed_batches: list[float], n: int) -> float:
@@ -49,6 +51,7 @@ def _median_ms_per_record(elapsed_batches: list[float], n: int) -> float:
 
 
 def _time_batches(fn, repeats: int) -> list[float]:
+    fn()  # untimed warm-up batch (caches, lazy initialisation)
     times = []
     for _ in range(repeats):
         t0 = time.perf_counter()
@@ -57,7 +60,12 @@ def _time_batches(fn, repeats: int) -> list[float]:
     return times
 
 
+def _spread(elapsed_batches: list[float], n: int) -> list[float]:
+    return [min(elapsed_batches) / n * 1000.0, max(elapsed_batches) / n * 1000.0]
+
+
 def bench_scheme(scheme, n: int, repeats: int) -> dict:
+    n = min(n, MAX_RECORDS.get(type(scheme), n))
     users = [(f"user{i}".encode(), os.urandom(X_LEN)) for i in range(n)]
     key = scheme.keygen()
 
@@ -65,6 +73,8 @@ def bench_scheme(scheme, n: int, repeats: int) -> dict:
         lambda: [scheme.protect(key, uid, x) for uid, x in users], repeats
     )
     records = [scheme.protect(key, uid, x) for uid, x in users]
+    if not all(scheme.verify(key, uid, x, r) for (uid, x), r in zip(users, records)):
+        raise RuntimeError(f"{scheme.info.name}: fresh records failed to verify")
 
     verify_times = _time_batches(
         lambda: [scheme.verify(key, uid, x, r) for (uid, x), r in zip(users, records)],
@@ -81,8 +91,11 @@ def bench_scheme(scheme, n: int, repeats: int) -> dict:
             "unidirectional": scheme.info.unidirectional,
             "notes": scheme.info.notes,
         },
+        "n_records": n,
         "protect_ms_per_record": _median_ms_per_record(protect_times, n),
+        "protect_ms_min_max": _spread(protect_times, n),
         "verify_ms_per_record": _median_ms_per_record(verify_times, n),
+        "verify_ms_min_max": _spread(verify_times, n),
         "record_bytes_mean": statistics.fmean(len(r) for r in records),
         "kh_rotation_ms_per_record": None,
         "db_rotation_ms_per_record": None,
@@ -116,14 +129,20 @@ def bench_scheme(scheme, n: int, repeats: int) -> dict:
         result["rotation_supported"] = True
 
         # Verify cost after 10 successive rotations (fresh records, outside timing).
-        rot_records = list(records)
-        cur_key = key
-        for _ in range(10):
+        # Start from the rotation already made above (key -> new_key), so the
+        # epochs stay consecutive for schemes that require it.
+        rot_records = [scheme.apply(t, r) for t, r in zip(toks, records)]
+        cur_key = new_key
+        for _ in range(9):
             nxt_key = scheme.keygen()
             r_hdrs = [scheme.header(r) for r in rot_records]
             r_toks = scheme.tokens(cur_key, nxt_key, r_hdrs)
             rot_records = [scheme.apply(t, r) for t, r in zip(r_toks, rot_records)]
             cur_key = nxt_key
+        if not all(
+            scheme.verify(cur_key, uid, x, r) for (uid, x), r in zip(users, rot_records)
+        ):
+            raise RuntimeError("records failed to verify after 10 rotations")
         v10_times = _time_batches(
             lambda: [
                 scheme.verify(cur_key, uid, x, r)

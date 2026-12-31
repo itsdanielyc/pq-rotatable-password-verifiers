@@ -1,0 +1,217 @@
+{
+  "machine": {
+    "platform": "Windows",
+    "platform_release": "11",
+    "platform_version": "10.0.26300",
+    "machine": "AMD64",
+    "processor": "Intel64 Family 6 Model 183 Stepping 1, GenuineIntel",
+    "cpu_count_logical": 16,
+    "python_version": "3.14.5",
+    "python_implementation": "CPython",
+    "libraries": {
+      "argon2-cffi": "25.1.0",
+      "cryptography": "51.0.1",
+      "numpy": "2.6.0"
+    }
+  },
+  "parameters": {
+    "n_records": 200,
+    "timing_repeats": 5
+  },
+  "methodology": "time.perf_counter over repeated batches of n records; median per-record time. x values are pre-generated random 32-byte strings, so Argon2id is excluded from protect/verify timings and measured separately at OWASP_MIN. KH rotation time includes header() extraction plus tokens(). Token bytes per rotation counts each distinct token once (ciphertext-independent schemes send one token total).",
+  "argon2id": {
+    "params": {
+      "time_cost": 2,
+      "memory_kib": 19456,
+      "parallelism": 1,
+      "output_bytes": 32,
+      "label": "OWASP_MIN"
+    },
+    "repeats": 5,
+    "mean_ms": 31.475620064884424,
+    "median_ms": 30.296199955046177,
+    "min_ms": 27.703700121492147
+  },
+  "schemes": [
+    {
+      "name": "HMAC pepper",
+      "class": "HmacPepper",
+      "info": {
+        "ciphertext_independent": false,
+        "post_quantum": false,
+        "integrity": true,
+        "unidirectional": false,
+        "notes": "No rotation mechanism exists, so ciphertext_independent and unidirectional are False (there is no token at all). integrity is True because verify recomputes the HMAC and compares in constant time; any tampered, truncated or extended record fails that comparison. post_quantum is False: there is no update mechanism to be quantum-resistant, and rotation would require presenting the password (to recompute x) at the KH."
+      },
+      "n_records": 200,
+      "protect_ms_per_record": 0.002320499625056982,
+      "protect_ms_min_max": [
+        0.0023150001652538776,
+        0.002335000317543745
+      ],
+      "verify_ms_per_record": 0.0024794996716082096,
+      "verify_ms_min_max": [
+        0.002429001033306122,
+        0.0044854998122900724
+      ],
+      "record_bytes_mean": 32.0,
+      "kh_rotation_ms_per_record": null,
+      "db_rotation_ms_per_record": null,
+      "token_bytes_per_record_mean": null,
+      "token_bytes_per_rotation": null,
+      "verify_after_10_rotations_ms_per_record": null,
+      "rotation_supported": false,
+      "error": null
+    },
+    {
+      "name": "AES pepper (encrypted pepper, KH re-encrypts)",
+      "class": "AesPepper",
+      "info": {
+        "ciphertext_independent": false,
+        "post_quantum": true,
+        "integrity": true,
+        "unidirectional": true,
+        "notes": "ciphertext_independent is False: header() is the whole record and tokens() produces one freshly encrypted record per row. integrity is True: AES-GCM authentication tags reject any tampered, truncated or extended record. unidirectional is True in the narrow sense that a token (a record under the new key) cannot be turned back into a record under an old key without that old key and knowledge of x; note however that the KH itself performs the re-encryption and sees x, which is the weakness this baseline is meant to expose. post_quantum is True: rotation uses only AES-256-GCM, which keeps about 128-bit security against Grover's algorithm (NIST PQC FAQ); no public-key assumption is involved."
+      },
+      "n_records": 200,
+      "protect_ms_per_record": 0.0028369994834065437,
+      "protect_ms_min_max": [
+        0.0028124998789280653,
+        0.002880999818444252
+      ],
+      "verify_ms_per_record": 0.0023845001123845577,
+      "verify_ms_min_max": [
+        0.0019034999422729015,
+        0.0033599999733269215
+      ],
+      "record_bytes_mean": 70.45,
+      "kh_rotation_ms_per_record": 0.002889500465244055,
+      "db_rotation_ms_per_record": 4.849978722631931e-05,
+      "token_bytes_per_record_mean": 70.45,
+      "token_bytes_per_rotation": 14090,
+      "verify_after_10_rotations_ms_per_record": 0.0019815005362033844,
+      "rotation_supported": true,
+      "error": null
+    },
+    {
+      "name": "Nested UE (BEKS20, AES-GCM)",
+      "class": "NestedUE",
+      "info": {
+        "ciphertext_independent": false,
+        "post_quantum": true,
+        "integrity": true,
+        "unidirectional": true,
+        "notes": "ciphertext_independent is False: header() returns the per-record header and tokens() returns one token per record. post_quantum is True: the construction is symmetric only (AES-256-GCM and an HMAC-SHA256 PRG), which Grover's algorithm weakens to about 128-bit security; tokens disclose each new per-record body key to the DB by design (the history key stays secret). integrity is True: every layer is AE-authenticated and the PRG pad is verified, so tampering is rejected. unidirectional is True: the token wraps the old body key in a history layer under a fresh key the DB never receives. Bounded: supports at most max_updates rotations (default 50); record length is constant up to that bound, then tokens() raises UpdateBoundExceeded. Tokens reveal the old payload length, hence approximately the age of a record, to the DB (the paper's update-independence/confidentiality trade-off)."
+      },
+      "n_records": 200,
+      "protect_ms_per_record": 0.58761449996382,
+      "protect_ms_min_max": [
+        0.5246034997981042,
+        0.6197134999092668
+      ],
+      "verify_ms_per_record": 0.5906775000039488,
+      "verify_ms_min_max": [
+        0.4870415001641959,
+        0.6602085009217262
+      ],
+      "record_bytes_mean": 6461.45,
+      "kh_rotation_ms_per_record": 0.009533000411465764,
+      "db_rotation_ms_per_record": 0.5681944999378175,
+      "token_bytes_per_record_mean": 326.9,
+      "token_bytes_per_rotation": 65380,
+      "verify_after_10_rotations_ms_per_record": 0.44449849985539913,
+      "rotation_supported": true,
+      "error": null
+    },
+    {
+      "name": "LWEUE (Jiang ASIACRYPT 2020)",
+      "class": "LWEUE",
+      "info": {
+        "ciphertext_independent": true,
+        "post_quantum": true,
+        "integrity": false,
+        "unidirectional": false,
+        "notes": "Plain-LWE re-randomising UE; chained keys; noise-limited updates (designed for <=10); prototype, security level is an unchecked estimate."
+      },
+      "n_records": 20,
+      "protect_ms_per_record": 29.66520000481978,
+      "protect_ms_min_max": [
+        28.577499999664724,
+        31.104945007245988
+      ],
+      "verify_ms_per_record": 4.882140003610402,
+      "verify_ms_min_max": [
+        4.388274997472763,
+        5.049850000068545
+      ],
+      "record_bytes_mean": 1049600.0,
+      "kh_rotation_ms_per_record": 0.0007500057108700275,
+      "db_rotation_ms_per_record": 36.87617500545457,
+      "token_bytes_per_record_mean": 22884.0,
+      "token_bytes_per_rotation": 22884,
+      "verify_after_10_rotations_ms_per_record": 5.186885001603514,
+      "rotation_supported": true,
+      "error": null
+    },
+    {
+      "name": "EpochSlots (ML-KEM-768, window T)",
+      "class": "EpochSlots",
+      "info": {
+        "ciphertext_independent": true,
+        "post_quantum": true,
+        "integrity": true,
+        "unidirectional": true,
+        "notes": "One public token for all records: the new epoch number (8 bytes); apply() needs no key and only drops slots below that epoch. Integrity: DEM AES-GCM tag plus a per-slot HMAC under d, so any tampered byte (including in inactive slots) is rejected; verify() accepts only records whose first slot epoch is the key's epoch. Known weakness: a record snapshot taken at epoch e0 still contains slots for epochs < e0+window, so anyone later holding an epoch t private key (t < e0+window) can decapsulate that stolen copy offline and recover d and x -- the database dropping slots does not affect stolen copies, so protection against 'old snapshot + later key' is weaker than token-based updatable encryption. Records also expire window epochs after protect/refresh unless the KH refresh()es them. Integrity ASSUMES THE EPOCH PUBLIC KEYS ARE KEPT SECRET by the key holder and offline root: anyone holding the public key of the current epoch can choose its own d and build a record that verifies (and refresh() would extend it). So the public keys must never be given to the database or registration services, and a key-holder compromise at epoch e allows forging records that verify for epochs up to e+window-1 (integrity heals only after the window). Rollback of password changes is not prevented (needs key-holder state, see research/02-threat-model.md section 4.3)."
+      },
+      "n_records": 200,
+      "protect_ms_per_record": 0.8217395003885031,
+      "protect_ms_min_max": [
+        0.8073440007865429,
+        0.8336805005092174
+      ],
+      "verify_ms_per_record": 0.17701699980534613,
+      "verify_ms_min_max": [
+        0.16313850064761937,
+        0.21546199917793274
+      ],
+      "record_bytes_mean": 14094.0,
+      "kh_rotation_ms_per_record": 4.249974153935909e-05,
+      "db_rotation_ms_per_record": 0.010116000194102526,
+      "token_bytes_per_record_mean": 8.0,
+      "token_bytes_per_rotation": 8,
+      "verify_after_10_rotations_ms_per_record": 0.13134350068867207,
+      "rotation_supported": true,
+      "error": null
+    },
+    {
+      "name": "RCV over LWEUE",
+      "class": "RecomputeVerifier",
+      "info": {
+        "ciphertext_independent": true,
+        "post_quantum": true,
+        "integrity": true,
+        "unidirectional": false,
+        "notes": "Integrity comes from exact recomputation: verify rebuilds the one record the key holder expects for (uid, x) -- deterministic encryption at the record's creation epoch, then the deterministic public update for every token up to the key's epoch -- and compares byte for byte, so any tampered, skipped or wrongly updated record is rejected however it decrypts. unidirectional is False because the base LWEUE update is bi-directional (a reverse token exists); a unidirectional base scheme with deterministic updates would make it True. Forward-security cost: the key carries every epoch's LWEUE key and token (redundant secrecy -- old s values follow from the current s and the tokens, s_old = s_new - ds) so that if the key holder is compromised at epoch e, old database snapshots from any epoch <= e are exposed. Verify cost grows linearly with the epochs since a record was created or refreshed; refresh() at login keeps it small."
+      },
+      "n_records": 8,
+      "protect_ms_per_record": 34.44497499731369,
+      "protect_ms_min_max": [
+        33.04256248520687,
+        35.56772498995997
+      ],
+      "verify_ms_per_record": 35.33215000061318,
+      "verify_ms_min_max": [
+        33.467562519945204,
+        38.03948752465658
+      ],
+      "record_bytes_mean": 1049609.0,
+      "kh_rotation_ms_per_record": 0.003249995643272996,
+      "db_rotation_ms_per_record": 41.19019999052398,
+      "token_bytes_per_record_mean": 22884.0,
+      "token_bytes_per_rotation": 22884,
+      "verify_after_10_rotations_ms_per_record": 444.9443249905016,
+      "rotation_supported": true,
+      "error": null
+    }
+  ]
+}
