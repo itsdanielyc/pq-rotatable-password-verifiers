@@ -405,6 +405,16 @@ def test_4f_state_loss_and_reregistration_fail_closed_for_old_record():
     assert proto.login(ALICE, PW1)
 
 
+def test_4g_check_login_non_bytes_uid_returns_false_and_does_not_raise():
+    """check_login returns False (never raises) for a non-bytes uid."""
+    proto = _system(max_failures=10)
+    proto.register(ALICE, PW1)
+    r = proto.rate_limiter
+    for bad_uid in (123, None, [ALICE]):
+        assert r.check_login(bad_uid, b"\x00" * 16, 0, b"\x00" * 16, b"\x00" * 32) is False
+    assert proto.login(ALICE, PW1)  # genuine login unaffected
+
+
 # 5. Hiding after S compromise ----------------------------------------------------
 
 
@@ -434,6 +444,67 @@ def test_5_hiding_after_s_compromise_every_guess_costs_an_r_query():
         checks_before += 1
         assert proto.rate_limiter.poprf_evaluations == poprf_before
         assert proto.rate_limiter.login_checks == checks_before
+
+
+def test_5b_hiding_with_captured_mask_guess_still_costs_victim_budget():
+    """Attacker with stolen S plus the victim's true current mask M still
+    cannot verify any guess without spending one budget unit of the
+    victim's uid per guess, and y is bound to both uid and x.
+
+    Uses the real compute_h path against M (not a zero target): the
+    correct guess verifies only with y for (victim uid, correct x);
+    y for an attacker-owned uid, or y for a different guess, does not
+    verify. Every y obtainable for the victim uid increments that uid's
+    counter and locks after N, on both POPRF paths.
+    """
+    proto = _system(max_failures=6)
+    proto.register(ALICE, PW1)
+    proto.register(BOB, PW2)  # attacker-owned account
+    r = proto.rate_limiter
+    stolen_s = copy.deepcopy(proto.server)
+    record = stolen_s.records[ALICE]
+    true_mask = combined_mask(r.epoch_keys, record.c, r.epoch, ALICE, record.v)
+
+    def verifies(guess: bytes, y: bytes) -> bool:
+        x = argon2id_hash(guess, record.salt, stolen_s.argon_params)
+        h = stolen_s.compute_h(ALICE, x, y)
+        return _xor(record.rec, h) == true_mask
+
+    x_correct = argon2id_hash(PW1, record.salt, stolen_s.argon_params)
+    x_wrong = argon2id_hash(WRONG1, record.salt, stolen_s.argon_params)
+    assert r.users[ALICE].failures == 0
+
+    # Positive control: correct guess + its own y verifies; wrong guess not.
+    y_correct = r.evaluate_poprf_for_registration(ALICE, x_correct)
+    assert r.users[ALICE].failures == 1
+    assert verifies(PW1, y_correct)
+    assert not verifies(WRONG1, y_correct)
+
+    # (b) y obtained under a different (attacker-owned) uid does not verify
+    # the victim's record, and does not spend the victim's budget.
+    y_bob = r.evaluate_poprf_for_registration(BOB, x_correct)
+    assert r.users[BOB].failures == 1
+    assert r.users[ALICE].failures == 1
+    assert not verifies(PW1, y_bob)
+
+    # (c) y for one guess does not verify a different guess.
+    y_wrong = r.evaluate_poprf_for_registration(ALICE, x_wrong)
+    assert r.users[ALICE].failures == 2
+    assert not verifies(PW1, y_wrong)
+    assert not verifies(WRONG1, y_wrong)
+
+    # (a) The login-session POPRF path also spends one victim budget unit
+    # per y, and both paths lock after N.
+    y_login, _nonce = r.evaluate_poprf(ALICE, x_correct)
+    assert r.users[ALICE].failures == 3
+    assert verifies(PW1, y_login)
+    while not r.is_locked(ALICE):
+        r.evaluate_poprf_for_registration(ALICE, x_correct)
+    assert r.users[ALICE].failures == r.max_consecutive_failures
+    with pytest.raises(PermissionError):
+        r.evaluate_poprf(ALICE, x_correct)
+    with pytest.raises(PermissionError):
+        r.evaluate_poprf_for_registration(ALICE, x_correct)
 
 
 # 6. Healing after R compromise ---------------------------------------------------
@@ -469,6 +540,59 @@ def test_6_healing_after_r_compromise_old_r_plus_new_s_cannot_crack():
     candidate = _xor(record.rec, stolen_s_new.compute_h(ALICE, x, y))
     partial_mask = combined_mask(stolen_r_old.epoch_keys, record.c, e0, ALICE, record.v)
     assert candidate != partial_mask
+
+
+def test_6b_healing_no_xor_combination_of_stolen_s_graph_reconstructs_mask():
+    """Healing against *any* material in S, not only raw-byte equality.
+
+    Attacker holds old R state (epoch e0) and the full stolen S object
+    graph at e2. It tries XOR combinations (single values, pairs, each
+    also XORed with the one mask computable from old R) of every 32-byte
+    value in S's graph as candidate current masks, and must crack no
+    dictionary guess. If S cached the accumulated XOR of rotation
+    increments, ``partial XOR cache`` is the true current mask and this
+    succeeds — unlike test_4b, which only forbids individual values.
+    """
+    proto = _system(max_failures=10)
+    proto.register(ALICE, PW1)
+    e0 = proto.rate_limiter.epoch
+    stolen_r_old = copy.deepcopy(proto.rate_limiter)
+    stolen_s_old = copy.deepcopy(proto.server)
+
+    proto.rotate()
+    proto.rotate()
+    e2 = proto.rate_limiter.epoch
+    assert (e0, e2) == (0, 2)
+    stolen_s_new = copy.deepcopy(proto.server)
+
+    # Sanity: the walk reaches S's state, so the search is not vacuous,
+    # and the same-epoch contrast case really does crack.
+    candidates = {b for b in _stored_bytes(stolen_s_new) if len(b) == 32}
+    assert stolen_s_new.k_S in candidates
+    assert stolen_s_new.records[ALICE].rec in candidates
+    assert _offline_crack(stolen_s_old, stolen_r_old, ALICE, DICTIONARY, s_epoch=e0) == PW1
+
+    record = stolen_s_new.records[ALICE]
+    partial_mask = combined_mask(stolen_r_old.epoch_keys, record.c, e0, ALICE, record.v)
+    cand_list = sorted(candidates)
+    hypotheses: set[bytes] = {partial_mask}
+    for cand in cand_list:
+        hypotheses.add(cand)
+        hypotheses.add(_xor(partial_mask, cand))
+    for i, first in enumerate(cand_list):
+        for second in cand_list[i + 1 :]:
+            pair_xor = _xor(first, second)
+            hypotheses.add(pair_xor)
+            hypotheses.add(_xor(partial_mask, pair_xor))
+
+    cracked: list[bytes] = []
+    for guess in DICTIONARY:
+        x = argon2id_hash(guess, record.salt, stolen_s_new.argon_params)
+        y = stolen_r_old.poprf.evaluate(ALICE, x)  # offline with stolen k_R (never rotates)
+        h = stolen_s_new.compute_h(ALICE, x, y)
+        if _xor(record.rec, h) in hypotheses:
+            cracked.append(guess)
+    assert cracked == []
 
 
 # 7. Documented failure: no healing in the S-then-R direction --------------------

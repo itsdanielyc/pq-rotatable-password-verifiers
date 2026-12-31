@@ -186,8 +186,9 @@ class RateLimiter:
     each. A login is one R session: evaluate_poprf opens it (throttled per
     uid at the POPRF itself, counting as an attempt immediately) and
     check_login consumes its single-use nonce; a successful check resets
-    the failure counter. (Re)registration via begin_registration resets
-    the counter too and picks a fresh random version.
+    the failure counter. (Re)registration does not reset that counter
+    (see evaluate_poprf_for_registration / begin_registration) and picks
+    a fresh random version.
     """
 
     def __init__(self, *, max_consecutive_failures: int = 5):
@@ -245,7 +246,10 @@ class RateLimiter:
         begin_registration does not reset that budget: otherwise a
         compromised server holding a captured record and mask could obtain y
         for unlimited guesses through this path. Only a successful login
-        check resets the budget.
+        check resets the budget. For an unknown uid there is no per-user
+        state to throttle against yet (no budget is counted until
+        begin_registration creates that state), which is why R's per-user
+        state must be durable — see research/04 section 3.
         """
         uid_b = _as_bytes(uid)
         state = self.users.get(uid_b)
@@ -288,7 +292,10 @@ class RateLimiter:
         wrong-length T — return False and never raise.
         """
         self.login_checks += 1
-        uid_b = _as_bytes(uid)
+        try:
+            uid_b = _as_bytes(uid)
+        except TypeError:
+            return False
         state = self.users.get(uid_b)
         if state is None:
             return False
@@ -410,7 +417,12 @@ class OnionProtocol:
         return PoprfClient(self.rate_limiter.evaluate_poprf)
 
     def _enrollment_poprf_client(self) -> PoprfClient:
-        """Unthrottled enrollment POPRF client: evaluate returns plain y."""
+        """Enrollment POPRF client: evaluate returns plain y.
+
+        For an existing user this is throttled identically to a login
+        session (see evaluate_poprf_for_registration); only a previously
+        unknown uid has no budget yet.
+        """
         return PoprfClient(self.rate_limiter.evaluate_poprf_for_registration)
 
     def _enroll(self, uid: bytes, pw: bytes) -> Record:
