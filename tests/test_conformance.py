@@ -108,3 +108,17 @@ def test_tamper_rejected_if_integrity_claimed(scheme):
         assert not scheme.verify(k, b"alice", x, bytes(bad)), f"bit flip at byte {p} accepted"
     assert not scheme.verify(k, b"alice", x, r[:-1])
     assert not scheme.verify(k, b"alice", x, r + b"\x00")
+
+
+def test_verify_malformed_inputs_return_false_never_raise(scheme):
+    k = scheme.keygen()
+    x = _x()
+    r = scheme.protect(k, b"alice", x)
+    assert scheme.verify(k, b"alice", x, r)
+    for bad_record in (None, 123, {}, r[:-1]):
+        assert scheme.verify(k, b"alice", x, bad_record) is False
+    for bad_uid in (None, 123):
+        assert scheme.verify(k, bad_uid, x, r) is False
+    for bad_x in (None, b"short"):
+        assert scheme.verify(k, b"alice", bad_x, r) is False
+    assert scheme.verify(None, b"alice", x, r) is False

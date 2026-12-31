@@ -93,22 +93,30 @@ class AesPepper:
 
     def verify(self, key: bytes, uid: bytes, x: bytes, record: bytes) -> bool:
         try:
+            if isinstance(key, (bytes, bytearray, memoryview)):
+                key = bytes(key)
+            if isinstance(uid, (bytes, bytearray, memoryview)):
+                uid = bytes(uid)
+            if isinstance(x, (bytes, bytearray, memoryview)):
+                x = bytes(x)
+            if isinstance(record, (bytes, bytearray, memoryview)):
+                record = bytes(record)
             key = _check_key(key)
-        except ValueError:
+            if len(x) != X_LEN:
+                return False
+            parsed = _parse(record)
+            if parsed is None:
+                return False
+            stored_uid, nonce, ct = parsed
+            if not hmac.compare_digest(stored_uid, uid):
+                return False
+            try:
+                pt = AESGCM(key).decrypt(nonce, ct, uid)
+            except InvalidTag:
+                return False
+            return hmac.compare_digest(pt, x)
+        except (TypeError, ValueError, AttributeError):
             return False
-        if len(x) != X_LEN:
-            return False
-        parsed = _parse(record)
-        if parsed is None:
-            return False
-        stored_uid, nonce, ct = parsed
-        if not hmac.compare_digest(stored_uid, uid):
-            return False
-        try:
-            pt = AESGCM(key).decrypt(nonce, ct, uid)
-        except InvalidTag:
-            return False
-        return hmac.compare_digest(pt, x)
 
     def header(self, record: bytes) -> bytes:
         return record

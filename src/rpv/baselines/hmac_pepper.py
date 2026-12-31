@@ -61,13 +61,21 @@ class HmacPepper:
 
     def verify(self, key: bytes, uid: bytes, x: bytes, record: bytes) -> bool:
         try:
+            if isinstance(key, (bytes, bytearray, memoryview)):
+                key = bytes(key)
+            if isinstance(uid, (bytes, bytearray, memoryview)):
+                uid = bytes(uid)
+            if isinstance(x, (bytes, bytearray, memoryview)):
+                x = bytes(x)
+            if isinstance(record, (bytes, bytearray, memoryview)):
+                record = bytes(record)
             key = _check_key(key)
-        except ValueError:
+            if len(x) != X_LEN or len(record) != 32:
+                return False
+            expected = self._mac(key, uid, x)
+            return hmac.compare_digest(expected, record)
+        except (TypeError, ValueError, AttributeError):
             return False
-        if len(x) != X_LEN or len(record) != 32:
-            return False
-        expected = self._mac(key, uid, x)
-        return hmac.compare_digest(expected, record)
 
     def header(self, record: bytes) -> bytes:
         raise RotationNotSupported(

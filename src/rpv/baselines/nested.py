@@ -286,12 +286,20 @@ class NestedUE:
 
     def verify(self, key: bytes, uid: bytes, x: bytes, record: bytes) -> bool:
         try:
+            if isinstance(key, (bytes, bytearray, memoryview)):
+                key = bytes(key)
+            if isinstance(uid, (bytes, bytearray, memoryview)):
+                uid = bytes(uid)
+            if isinstance(x, (bytes, bytearray, memoryview)):
+                x = bytes(x)
+            if isinstance(record, (bytes, bytearray, memoryview)):
+                record = bytes(record)
             pt = self._decrypt_all(key, uid, record)
-        except (InvalidTag, ValueError, IndexError):
+            if len(x) != X_LEN:
+                return False
+            return hmac.compare_digest(pt, x)
+        except (TypeError, ValueError, AttributeError, InvalidTag, IndexError):
             return False
-        if len(x) != X_LEN:
-            return False
-        return hmac.compare_digest(pt, x)
 
     def _decrypt_all(self, key: bytes, uid: bytes, record: bytes) -> bytes:
         key = _check_key(key)
