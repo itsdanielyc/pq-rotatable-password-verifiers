@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import hashlib
+import math
 import os
 
+import numpy as np
 import pytest
 
-from rpv.lattice.lweue import LWEUE
+from rpv.lattice.lweue import LWEUE, LWEUEKey, LWEUEParams, _mul_mod
 
 UPDATES = 10
 RECORDS_10 = 200
@@ -139,3 +141,126 @@ def test_malformed_inputs():
         LWEUE(q=4294967295)  # even, and 2^32-1 is not prime either
     with pytest.raises(ValueError):
         LWEUE(m=100)  # violates Jiang's entropy condition at default n, q, B
+    # verify() never raises on bad x/uid/key; protect() keeps raising.
+    assert not scheme.verify(key, b"alice", b"too short", record)
+    assert not scheme.verify(key, "alice", x, record)  # type: ignore[arg-type]
+    assert not scheme.verify(object(), b"alice", x, record)  # type: ignore[arg-type]
+    bad_shape = LWEUEKey(s=np.zeros(3, dtype=np.int64), p=np.zeros(3, dtype=np.int64))
+    with pytest.raises((TypeError, ValueError)):
+        scheme.protect(bad_shape, b"alice", x)
+    assert not scheme.verify(bad_shape, b"alice", x, record)
+    bad_range_s = key.s.copy()
+    bad_range_s[0] = scheme.params.q
+    bad_range = LWEUEKey(s=bad_range_s, p=key.p.copy(), epoch=key.epoch)
+    with pytest.raises(ValueError):
+        scheme.protect(bad_range, b"alice", x)
+    assert not scheme.verify(bad_range, b"alice", x, record)
+    # _mul_mod checks inner dimensions even for all-zero operands.
+    with pytest.raises(ValueError):
+        _mul_mod(np.zeros((2, 3)), np.zeros((4, 5)), scheme.params.q)
+
+
+def _centred_residual(scheme, s, p) -> np.ndarray:
+    """p - A.s centred into (-q/2, q/2], via exact object arithmetic."""
+    q = scheme.params.q
+    resid = (p.astype(object) - (scheme.A.astype(object) @ s.astype(object)) % q) % q
+    resid = np.where(resid > q // 2, resid - q, resid)
+    return resid.astype(np.float64)
+
+
+def test_key_chaining_noise_grows_and_differences_are_fresh():
+    # (a) Chained keys: err_e has sigma sqrt(e+1)*sigma_pub, and each
+    # consecutive-key difference is a fresh pair with sigma_pub noise.
+    # Independent per-epoch keys would keep err_e at sigma_pub (no growth)
+    # and give difference noise sqrt(2)*sigma_pub.
+    scheme = LWEUE(n=16, sigma_pub=512.0, max_updates=8, seed=1234)
+    keys = [scheme.keygen() for _ in range(9)]  # epochs 0..8
+    rms = []
+    for e, key in enumerate(keys):
+        err = _centred_residual(scheme, key.s, key.p)
+        rms_e = float(np.sqrt(np.mean(err**2)))
+        rms.append(rms_e)
+        predicted = math.sqrt(e + 1) * scheme.params.sigma_pub
+        assert 0.65 <= rms_e / predicted <= 1.45, f"epoch {e}: rms={rms_e:.3g} predicted={predicted:.3g}"
+    assert rms[-1] > 2.0 * rms[0]
+    diff_sq = []
+    for prev, cur in zip(keys, keys[1:]):
+        q = scheme.params.q
+        ds = (cur.s - prev.s) % q
+        dp = (cur.p - prev.p) % q
+        diff_sq.append(_centred_residual(scheme, ds, dp))
+    diff_rms = float(np.sqrt(np.mean(np.concatenate(diff_sq) ** 2)))
+    assert 0.8 <= diff_rms / scheme.params.sigma_pub <= 1.25
+
+
+def test_noise_sigma_closed_form():
+    # (b) noise_sigma must match the docstring variance formula, including
+    # the (start_epoch + i + 1) factor on the public-key term.
+    params = LWEUEParams(n=16, m=200, sigma_pub=100.0, sigma_ct=10.0, r_bound=4)
+    var_r = 4 * 5 / 3.0  # B(B+1)/3, recomputed independently
+    for updates, start_epoch in [(0, 0), (0, 5), (1, 0), (3, 7), (10, 0), (10, 54)]:
+        var = sum(
+            (start_epoch + i + 1) * params.m * params.sigma_pub**2 * var_r
+            + params.sigma_ct**2
+            for i in range(updates + 1)
+        )
+        assert params.noise_sigma(updates, start_epoch) == pytest.approx(
+            math.sqrt(var), rel=1e-12
+        )
+
+
+def test_decryption_interval_boundaries():
+    # (c) With C1 = 0 the raw value is c2 itself, so c2 at distance
+    # b = floor((q-1)/8) from a centre decrypts and b+1 fails, where b is
+    # the largest offset with 8*b < q.
+    scheme = LWEUE(n=8, seed=7)
+    key = scheme.keygen()
+    prm = scheme.params
+    q = prm.q
+    offset = (q - 1) // 2
+    b = (q - 1) // 8
+    assert b * 8 < q <= (b + 1) * 8
+
+    def record(v: int) -> bytes:
+        c1 = np.zeros((prm.n, prm.t), dtype=np.int64)
+        c2 = np.full(prm.t, v, dtype=np.int64)
+        return c1.astype("<u4").tobytes() + c2.astype("<u4").tobytes()
+
+    zeros, ones = b"\x00" * (prm.t // 8), b"\xff" * (prm.t // 8)
+    for v, expected in [
+        (b, zeros),
+        (b + 1, None),
+        (q - b, zeros),
+        (q - b - 1, None),
+        (offset - b, ones),
+        (offset - b - 1, None),
+        (offset + b, ones),
+        (offset + b + 1, None),
+    ]:
+        if expected is None:
+            with pytest.raises(ValueError):
+                scheme.decrypt_bits(key, record(v))
+        else:
+            assert scheme.decrypt_bits(key, record(v)) == expected
+
+
+def test_ciphertext_error_present_at_epoch0():
+    # (d) Empirical epoch-0 decryption-error std must include e':
+    # predicted sigma is params.noise_sigma(0, 0); without e' it would be
+    # sqrt(sigma^2 - sigma_ct^2), roughly half as large here.
+    scheme = LWEUE(n=16, sigma_pub=32.0, sigma_ct=20000.0, max_updates=10, seed=99)
+    key = scheme.keygen()
+    assert key.epoch == 0
+    chunks = []
+    for i in range(200):
+        uid = f"d{i}".encode()
+        x = hashlib.sha256(f"x{i}".encode()).digest()
+        record = scheme.protect(key, uid, x)
+        expected = hashlib.sha256(len(uid).to_bytes(8, "big") + uid + x).digest()
+        chunks.append(scheme.decryption_error(key, record, expected))
+    emp_std = float(np.concatenate(chunks).std(ddof=1))
+    predicted = scheme.params.noise_sigma(0, 0)
+    without_ct = math.sqrt(predicted**2 - scheme.params.sigma_ct**2)
+    print(f"epoch0: empirical={emp_std:.3g} predicted={predicted:.3g} without_e={without_ct:.3g}")
+    assert emp_std == pytest.approx(predicted, rel=0.07)
+    assert emp_std > 1.4 * without_ct

@@ -53,6 +53,8 @@ Parameters (defaults; override only via constructor keyword arguments):
     hash lemma, k >= n.log2(q) + 2.log2(1/eps) + O(1) per column. With
     R uniform on {-B..B}, k = m.log2(2B+1); we take eps=2^-64 and 32 bits
     of slack, giving m=4697 at the defaults. Supplying a smaller m raises.
+    The per-column eps=2^-64 statistical distance is multiplied by the
+    t=256 columns, for ~=2^-56 total.
 
 Noise / correctness (Sec. 5.3 made concrete): "errors grow with updates
 and only a limited number of updates are supported". Exactly, if a record
@@ -63,7 +65,10 @@ each Var(R entry) = B(B+1)/3. So
     Var = sum_{i=0..U} [(i+1).m.sigma_pub^2.B(B+1)/3 + sigma_ct^2].
 At the defaults and U=10, sigma_total ~= 2.54e7 while correct rounding
 needs |error| < q/8 ~= 5.37e8, a margin of ~21 sigma (per-coordinate tail
-~2^-100; union over 256 coordinates is far below the 2^-40/record target).
+~10^-99 ~= 2^-327; union over 256 coordinates is far below the 2^-40/record
+target). That target holds for records created at epoch 0 with up to 10
+updates; creating at epoch >=54 then applying 10 updates, or applying
+>=33 updates from epoch 0, exceeds the 2^-40 failure target.
 noise_sigma()/noise_bound() on LWEUEParams expose this bound (kappa=12
 in noise_bound). The paper's asymptotic side conditions (beta <=
 q/(8.sqrt(l)) for epoch bound l, and alpha.B/beta negligible) are met in
@@ -203,6 +208,10 @@ def _mul_mod(X: np.ndarray, Y: np.ndarray, q: int) -> np.ndarray:
     """
     X = np.asarray(X, dtype=np.int64)
     Y = np.asarray(Y, dtype=np.int64)
+    if X.ndim != 2 or Y.ndim != 2:
+        raise ValueError(f"operands must be 2-D, got shapes {X.shape} and {Y.shape}")
+    if X.shape[1] != Y.shape[0]:
+        raise ValueError(f"inner dimensions mismatch: {X.shape} @ {Y.shape}")
     a, k = X.shape
     b = Y.shape[1]
     if k == 0 or a == 0 or b == 0:
@@ -254,7 +263,16 @@ def _message_bits(uid: bytes, x: bytes) -> bytes:
 
 
 class LWEUE:
-    """Jiang's LWEUE (Fig. 20) instantiated as a password-verifier scheme."""
+    """Jiang's LWEUE (Fig. 20) instantiated as a password-verifier scheme.
+
+    Epoch scope (at the defaults): the correctness bound and its 2^-40
+    per-record failure target hold for a record created at epoch 0 and
+    updated up to 10 times. A record created at epoch >=54 and then
+    updated 10 times, or one updated >=33 times from epoch 0, exceeds
+    that target because the cumulative public-key noise grows with the
+    epoch. Nothing raises outside this scope; use
+    ``params.noise_sigma(updates, start_epoch)`` to check a case.
+    """
 
     def __init__(
         self,
@@ -299,7 +317,9 @@ class LWEUE:
             integrity=False,  # randIND-UE-CPA only; no integrity in the paper
             unidirectional=False,  # bi-directional per Fig. 20 TG; see docstring
             notes="Plain-LWE re-randomising UE; chained keys; noise-limited "
-                  f"updates (designed for <={max_updates}); prototype, "
+                  f"updates (designed for <={max_updates} updates from epoch 0; "
+                  "2^-40 target exceeded if created at epoch >=54 then updated "
+                  "10 times, or >=33 updates from epoch 0); prototype, "
                   "security level is an unchecked estimate.",
         )
         # Deterministic test-only RNG if seed given, else fresh secrets seed
@@ -369,12 +389,16 @@ class LWEUE:
         return _pack_u32(c1) + _pack_u32(c2)
 
     def verify(self, key: LWEUEKey, uid: bytes, x: bytes, record: bytes) -> bool:
-        """Decrypt and compare with SHA-256(len(uid)||uid||x), constant time."""
-        self._check_key(key)
-        expected = _message_bits(uid, x)
+        """Decrypt and compare with SHA-256(len(uid)||uid||x), constant time.
+
+        Returns False (never raises) on a non-key/wrong-shaped key, a
+        wrong-length or non-bytes ``x``/``uid``, or a malformed record.
+        """
         try:
+            self._check_key(key)
+            expected = _message_bits(uid, x)
             got = self.decrypt_bits(key, record)
-        except ValueError:
+        except (TypeError, ValueError, AttributeError):
             return False
         return hmac.compare_digest(expected, got)
 
@@ -435,10 +459,23 @@ class LWEUE:
 
     # -- internals ----------------------------------------------------------
 
-    @staticmethod
-    def _check_key(key: object) -> None:
+    def _check_key(self, key: object) -> None:
         if not isinstance(key, LWEUEKey):
             raise TypeError("key must be an LWEUEKey from this scheme's keygen()")
+        prm = self.params
+        s = np.asarray(key.s)
+        p = np.asarray(key.p)
+        if s.shape != (prm.n,) or p.shape != (prm.m,):
+            raise ValueError(
+                f"key shapes must be s{(prm.n,)} and p{(prm.m,)}, "
+                f"got s{s.shape} and p{p.shape}"
+            )
+        if s.dtype.kind not in "iu" or p.dtype.kind not in "iu":
+            raise TypeError("key entries must be integers")
+        if (s.size and (int(s.min()) < 0 or int(s.max()) >= prm.q)) or (
+            p.size and (int(p.min()) < 0 or int(p.max()) >= prm.q)
+        ):
+            raise ValueError("key entries must lie in [0, q)")
 
     def _parse_record(self, record: bytes) -> tuple[np.ndarray, np.ndarray]:
         prm = self.params
