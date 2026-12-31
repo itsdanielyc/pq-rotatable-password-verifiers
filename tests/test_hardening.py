@@ -3,14 +3,15 @@
 from __future__ import annotations
 
 import copy
+import hashlib
 
 import pytest
 
 from rpv.hashing import TEST_ONLY, argon2id_hash
+from rpv.hardening.gc_poprf import GcPoprfClient, reference_y
 from rpv.hardening.onion import (
     OBLIVIOUS,
     OnionProtocol,
-    PoprfClient,
     combined_mask,
     mask_g,
 )
@@ -34,6 +35,27 @@ def _xor(a: bytes, b: bytes) -> bytes:
     return bytes(x ^ y for x, y in zip(a, b, strict=True))
 
 
+def _fresh_msg1(uid: bytes, x: bytes) -> bytes:
+    _, msg1 = GcPoprfClient().request(uid, x)
+    return msg1
+
+
+def _y_via_registration(rate_limiter, uid: bytes, x: bytes) -> bytes:
+    """Run the oblivious POPRF through R's registration entry point."""
+    client = GcPoprfClient()
+    state, msg1 = client.request(uid, x)
+    msg2 = rate_limiter.evaluate_poprf_for_registration(uid, msg1)
+    return client.finish(state, msg2)
+
+
+def _y_via_login(rate_limiter, uid: bytes, x: bytes) -> tuple[bytes, bytes]:
+    """Run the oblivious POPRF through R's login-session entry point."""
+    client = GcPoprfClient()
+    state, msg1 = client.request(uid, x)
+    msg2, nonce = rate_limiter.evaluate_poprf(uid, msg1)
+    return client.finish(state, msg2), nonce
+
+
 def _offline_crack(stolen_s, stolen_r, uid: bytes, dictionary, *, s_epoch: int):
     """Offline attacker holding copies of both parties' states.
 
@@ -42,9 +64,10 @@ def _offline_crack(stolen_s, stolen_r, uid: bytes, dictionary, *, s_epoch: int):
     R copy ends before s_epoch those masks cannot be computed, so no guess
     can be verified and this returns None.
 
-    The stolen R copy is used offline, so y is computed with its POPRF key
-    directly (``poprf.evaluate``), bypassing the throttled login-session
-    ``evaluate_poprf`` on the live R.
+    The stolen R copy is used offline, so y is computed from its stolen
+    POPRF key ``k_R`` directly (``reference_y``: owning k_R makes the AES
+    evaluation available offline), bypassing the throttled entry points
+    on the live R.
     """
     record = stolen_s.records[uid]
     if stolen_r.epoch < s_epoch:
@@ -52,7 +75,7 @@ def _offline_crack(stolen_s, stolen_r, uid: bytes, dictionary, *, s_epoch: int):
     expected = combined_mask(stolen_r.epoch_keys, record.c, s_epoch, uid, record.v)
     for guess in dictionary:
         x = argon2id_hash(guess, record.salt, stolen_s.argon_params)
-        y = stolen_r.poprf.evaluate(uid, x)
+        y = reference_y(stolen_r.k_R, uid, x)
         h = stolen_s.compute_h(uid, x, y)
         if _xor(record.rec, h) == expected:
             return guess
@@ -293,18 +316,22 @@ def test_4c_poprf_itself_throttles_and_evaluate_alone_locks():
         assert not proto.login(ALICE, WRONG1)
     assert proto.rate_limiter.is_locked(ALICE)
     with pytest.raises(PermissionError):
-        proto.rate_limiter.evaluate_poprf(ALICE, b"x" * 32)
+        proto.rate_limiter.evaluate_poprf(ALICE, _fresh_msg1(ALICE, b"x" * 32))
 
     proto2 = _system(max_failures=3)
     proto2.register(ALICE, PW1)
     for i in range(3):
-        y, nonce = proto2.rate_limiter.evaluate_poprf(ALICE, f"guess-{i}".encode())
+        y, nonce = _y_via_login(
+            proto2.rate_limiter, ALICE, f"guess-{i}".encode()
+        )
         assert len(y) == 32
         assert len(nonce) == 16
     assert proto2.rate_limiter.users[ALICE].failures == 3
     assert proto2.rate_limiter.is_locked(ALICE)
     with pytest.raises(PermissionError):
-        proto2.rate_limiter.evaluate_poprf(ALICE, b"x" * 32)
+        proto2.rate_limiter.evaluate_poprf(
+            ALICE, _fresh_msg1(ALICE, b"x" * 32)
+        )
     assert not proto2.login(ALICE, PW1)  # locked at the POPRF, even for the right password
 
 
@@ -315,13 +342,13 @@ def test_4c2_registration_path_is_throttled_too():
     proto.register(ALICE, PW1)
     r = proto.rate_limiter
     for i in range(3):
-        r.evaluate_poprf_for_registration(ALICE, f"guess-{i}".encode())
+        _y_via_registration(r, ALICE, f"guess-{i}".encode())
         r.begin_registration(ALICE)  # must not reset the counter
     assert r.is_locked(ALICE)
     with pytest.raises(PermissionError):
-        r.evaluate_poprf_for_registration(ALICE, b"x" * 32)
+        r.evaluate_poprf_for_registration(ALICE, _fresh_msg1(ALICE, b"x" * 32))
     with pytest.raises(PermissionError):
-        r.evaluate_poprf(ALICE, b"x" * 32)
+        r.evaluate_poprf(ALICE, _fresh_msg1(ALICE, b"x" * 32))
 
 
 def test_4d_replayed_successful_tag_and_nonce_fail_and_do_not_reset():
@@ -330,9 +357,9 @@ def test_4d_replayed_successful_tag_and_nonce_fail_and_do_not_reset():
     expires when a new session opens."""
     proto = _system(max_failures=10)
     proto.register(ALICE, PW1)
-    client = PoprfClient(proto.rate_limiter.evaluate_poprf)
+    respond = proto.rate_limiter.evaluate_poprf
 
-    t, c, v, nonce = proto.server.prepare_login(ALICE, PW1, client)
+    t, c, v, nonce = proto.server.prepare_login(ALICE, PW1, respond)
     assert len(nonce) == 16
     assert proto.rate_limiter.check_login(ALICE, nonce, c, v, t)
     assert proto.rate_limiter.users[ALICE].failures == 0
@@ -348,8 +375,8 @@ def test_4d_replayed_successful_tag_and_nonce_fail_and_do_not_reset():
     assert proto.rate_limiter.users[ALICE].failures == 1
 
     # A new session supersedes (expires) a still-pending nonce.
-    t2, c2, v2, nonce2 = proto.server.prepare_login(ALICE, PW1, client)
-    proto.rate_limiter.evaluate_poprf(ALICE, b"another-guess")
+    t2, c2, v2, nonce2 = proto.server.prepare_login(ALICE, PW1, respond)
+    _y_via_login(proto.rate_limiter, ALICE, b"another-guess")
     assert not proto.rate_limiter.check_login(ALICE, nonce2, c2, v2, t2)
     assert proto.rate_limiter.users[ALICE].failures == 3
 
@@ -419,7 +446,7 @@ def test_4g_check_login_non_bytes_uid_returns_false_and_does_not_raise():
 
 
 def test_5_hiding_after_s_compromise_every_guess_costs_an_r_query():
-    assert OBLIVIOUS is False  # stand-in POPRF; see test 8 for its one leak
+    assert OBLIVIOUS is True  # garbled-circuit POPRF; see test 8
     proto = _system(max_failures=10)
     proto.register(ALICE, PW1)
     stolen_s = copy.deepcopy(proto.server)
@@ -475,36 +502,36 @@ def test_5b_hiding_with_captured_mask_guess_still_costs_victim_budget():
     assert r.users[ALICE].failures == 0
 
     # Positive control: correct guess + its own y verifies; wrong guess not.
-    y_correct = r.evaluate_poprf_for_registration(ALICE, x_correct)
+    y_correct = _y_via_registration(r, ALICE, x_correct)
     assert r.users[ALICE].failures == 1
     assert verifies(PW1, y_correct)
     assert not verifies(WRONG1, y_correct)
 
     # (b) y obtained under a different (attacker-owned) uid does not verify
     # the victim's record, and does not spend the victim's budget.
-    y_bob = r.evaluate_poprf_for_registration(BOB, x_correct)
+    y_bob = _y_via_registration(r, BOB, x_correct)
     assert r.users[BOB].failures == 1
     assert r.users[ALICE].failures == 1
     assert not verifies(PW1, y_bob)
 
     # (c) y for one guess does not verify a different guess.
-    y_wrong = r.evaluate_poprf_for_registration(ALICE, x_wrong)
+    y_wrong = _y_via_registration(r, ALICE, x_wrong)
     assert r.users[ALICE].failures == 2
     assert not verifies(PW1, y_wrong)
     assert not verifies(WRONG1, y_wrong)
 
     # (a) The login-session POPRF path also spends one victim budget unit
     # per y, and both paths lock after N.
-    y_login, _nonce = r.evaluate_poprf(ALICE, x_correct)
+    y_login, _nonce = _y_via_login(r, ALICE, x_correct)
     assert r.users[ALICE].failures == 3
     assert verifies(PW1, y_login)
     while not r.is_locked(ALICE):
-        r.evaluate_poprf_for_registration(ALICE, x_correct)
+        _y_via_registration(r, ALICE, x_correct)
     assert r.users[ALICE].failures == r.max_consecutive_failures
     with pytest.raises(PermissionError):
-        r.evaluate_poprf(ALICE, x_correct)
+        r.evaluate_poprf(ALICE, _fresh_msg1(ALICE, x_correct))
     with pytest.raises(PermissionError):
-        r.evaluate_poprf_for_registration(ALICE, x_correct)
+        r.evaluate_poprf_for_registration(ALICE, _fresh_msg1(ALICE, x_correct))
 
 
 # 6. Healing after R compromise ---------------------------------------------------
@@ -536,7 +563,7 @@ def test_6_healing_after_r_compromise_old_r_plus_new_s_cannot_crack():
     # the masks the old R state can compute.
     record = stolen_s_new.records[ALICE]
     x = argon2id_hash(PW1, record.salt, stolen_s_new.argon_params)
-    y = stolen_r_old.poprf.evaluate(ALICE, x)  # offline with stolen k_R (never rotates)
+    y = reference_y(stolen_r_old.k_R, ALICE, x)  # offline with stolen k_R (never rotates)
     candidate = _xor(record.rec, stolen_s_new.compute_h(ALICE, x, y))
     partial_mask = combined_mask(stolen_r_old.epoch_keys, record.c, e0, ALICE, record.v)
     assert candidate != partial_mask
@@ -588,7 +615,7 @@ def test_6b_healing_no_xor_combination_of_stolen_s_graph_reconstructs_mask():
     cracked: list[bytes] = []
     for guess in DICTIONARY:
         x = argon2id_hash(guess, record.salt, stolen_s_new.argon_params)
-        y = stolen_r_old.poprf.evaluate(ALICE, x)  # offline with stolen k_R (never rotates)
+        y = reference_y(stolen_r_old.k_R, ALICE, x)  # offline with stolen k_R (never rotates)
         h = stolen_s_new.compute_h(ALICE, x, y)
         if _xor(record.rec, h) in hypotheses:
             cracked.append(guess)
@@ -619,7 +646,7 @@ def test_KNOWN_FAILURE_documented_limitation_s_then_r_compromise_offline_crackin
     assert _offline_crack(stolen_s_old, stolen_r_new, ALICE, [WRONG1, WRONG2], s_epoch=e0) is None
 
 
-# 8. R never sees x or the password (except the stand-in's evaluate) -------------
+# 8. R never sees x, P or the password ------------------------------------------
 
 
 class _RecordingRateLimiter:
@@ -629,13 +656,13 @@ class _RecordingRateLimiter:
         self._inner = inner
         self.calls: list[tuple[str, tuple]] = []
 
-    def evaluate_poprf(self, uid, x):
-        self.calls.append(("evaluate_poprf", (uid, x)))
-        return self._inner.evaluate_poprf(uid, x)
+    def evaluate_poprf(self, uid, msg1):
+        self.calls.append(("evaluate_poprf", (uid, msg1)))
+        return self._inner.evaluate_poprf(uid, msg1)
 
-    def evaluate_poprf_for_registration(self, uid, x):
-        self.calls.append(("evaluate_poprf_for_registration", (uid, x)))
-        return self._inner.evaluate_poprf_for_registration(uid, x)
+    def evaluate_poprf_for_registration(self, uid, msg1):
+        self.calls.append(("evaluate_poprf_for_registration", (uid, msg1)))
+        return self._inner.evaluate_poprf_for_registration(uid, msg1)
 
     def begin_registration(self, uid):
         self.calls.append(("begin_registration", (uid,)))
@@ -689,8 +716,8 @@ def _stored_bytes(obj, _seen=None):
     return out
 
 
-def test_8_rate_limiter_never_sees_password_and_x_only_in_poprf_stand_in():
-    assert OBLIVIOUS is False
+def test_8_rate_limiter_never_sees_password_x_or_p():
+    assert OBLIVIOUS is True
     proto = _system()
     real_r = proto.rate_limiter
     proxy = _RecordingRateLimiter(real_r)
@@ -703,29 +730,29 @@ def test_8_rate_limiter_never_sees_password_and_x_only_in_poprf_stand_in():
 
     record = proto.server.records[ALICE]
     x_correct = argon2id_hash(PW1, record.salt, TEST_ONLY)
+    p_correct = hashlib.sha256(
+        b"rpv-gc-poprf-in" + len(ALICE).to_bytes(4, "big") + ALICE + x_correct
+    ).digest()[:16]
 
-    saw_x_in_evaluate = False
+    saw_msg1_in_evaluate = False
     for name, args in proxy.calls:
-        # Both POPRF entry points are the stand-in's one leak (enrollment
-        # and login sessions); see x only there, never elsewhere.
+        # The POPRF entry points receive only the OT msg1 (large); R sees
+        # uid there, and nothing derived from x anywhere else either.
         is_poprf = name.startswith("evaluate_poprf")
         for arg in args:
             if not isinstance(arg, (bytes, bytearray)):
                 continue
             assert PW1 not in bytes(arg)  # the password never reaches R
-            if is_poprf and bytes(arg) == x_correct:
-                saw_x_in_evaluate = True
-            if not is_poprf:
-                assert x_correct not in bytes(arg)
-    # The one unavoidable leak of the NON-OBLIVIOUS stand-in: evaluate()
-    # receives x in the clear. A real PQ POPRF (LeOPaRd/Pool) removes it —
-    # x would be blinded before R sees anything. The password itself never
-    # appears, not even here.
-    assert saw_x_in_evaluate
+            assert x_correct not in bytes(arg)
+            assert p_correct not in bytes(arg)
+            if is_poprf and len(bytes(arg)) > 100000:
+                saw_msg1_in_evaluate = True
+    assert saw_msg1_in_evaluate
 
-    # Nothing R stored contains x or the password either (the POPRF server
-    # object holds only its key).
+    # Nothing R stored contains x, P or the password either (the POPRF
+    # server object holds only its key).
     assert set(vars(real_r.poprf)) == {"_key"}
     for stored in _stored_bytes(real_r):
         assert PW1 not in stored
         assert x_correct not in stored
+        assert p_correct not in stored

@@ -2,11 +2,8 @@
 
 from .onion import (
     OBLIVIOUS,
-    NonObliviousHmacPoprfServer,
     OnionPHE,
     OnionProtocol,
-    PoprfClient,
-    PoprfServer,
     RateLimiter,
     Record,
     WebServer,
@@ -18,11 +15,8 @@ from .onion import (
 
 __all__ = [
     "OBLIVIOUS",
-    "NonObliviousHmacPoprfServer",
     "OnionPHE",
     "OnionProtocol",
-    "PoprfClient",
-    "PoprfServer",
     "RateLimiter",
     "Record",
     "WebServer",

@@ -81,8 +81,11 @@ step; `git log` shows which checker reviewed what).
      healing after a rate-limiter compromise, and rollback protection.
    - Its documented gap: no healing when the server is compromised first
      and the rate limiter later.
-   - The prototype uses a labelled *non-oblivious* stand-in for the
-     post-quantum POPRF.
+   - The prototype now implements a real post-quantum POPRF: a
+     garbled AES-256 circuit (R garbles, S evaluates) with ML-KEM-1024
+     OT for S's input bits — about 397 KB + 983 KB of messages and
+     0.36 s per evaluation in Python, with the proof limits stated in
+     [04 §4](04-oblivious-hardening.md).
 
 ## Documents
 
@@ -105,8 +108,7 @@ step; `git log` shows which checker reviewed what).
   production use: PCG64 sampling, and no constant-time guarantees beyond
   `compare_digest`.
 - **Not implemented:**
-  - multi-recipient KEM compression for EpochSlots (about 4 KB per record);
-  - a real post-quantum POPRF for OnionPHE.
+  - multi-recipient KEM compression for EpochSlots (about 4 KB per record).
 
 ## Code
 

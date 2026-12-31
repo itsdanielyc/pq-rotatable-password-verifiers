@@ -7,11 +7,11 @@ stores only its own state in its attributes and receives peer references only
 transiently (arguments / driver locals), so ``copy.deepcopy(party)`` steals
 exactly one party's state — tests rely on this.
 
-WARNING — the POPRF here is a NON-OBLIVIOUS stand-in. R sees ``x`` in its
-evaluate call (see NonObliviousHmacPoprfServer and OBLIVIOUS=False). A real
-post-quantum partially oblivious PRF (e.g. LeOPaRd or Pool) would blind that
-input; obliviousness and post-quantum security are claimed only for such a
-replacement, not for this stand-in.
+The POPRF is oblivious (OBLIVIOUS=True): see ``gc_poprf`` for the
+garbled-circuit construction (semi-honest garbler R, malicious evaluator S,
+ML-KEM-1024 OT). R receives only ``uid`` and the client's OT message1 --
+never ``x`` or anything derived from ``x`` other than that message -- and
+S derives ``y`` itself after evaluating the garbled AES-256 circuit.
 """
 
 from __future__ import annotations
@@ -21,18 +21,14 @@ import hmac
 import secrets
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any, Protocol
 
 from ..hashing import Argon2Params, OWASP_MIN, argon2id_hash
+from .gc_poprf import GcPoprfClient, GcPoprfServer
 
 __all__ = [
     "OBLIVIOUS",
-    "HmacPoprfStandIn",
-    "NonObliviousHmacPoprfServer",
     "OnionPHE",
     "OnionProtocol",
-    "PoprfClient",
-    "PoprfServer",
     "RateLimiter",
     "Record",
     "WebServer",
@@ -42,9 +38,9 @@ __all__ = [
     "mask_g",
 ]
 
-# The reference POPRF below is HMAC-SHA256, not oblivious and not
-# post-quantum. Set this only when a real PQ POPRF replaces it.
-OBLIVIOUS = False
+# The POPRF in gc_poprf is a real post-quantum partially oblivious PRF
+# (Yao garbled AES-256 with free-XOR/half-gates, ML-KEM-1024 endemic OT).
+OBLIVIOUS = True
 
 _KEY_LEN = 32
 _SALT_LEN = 16
@@ -73,10 +69,6 @@ def _xor(a: bytes, b: bytes) -> bytes:
     if len(a) != len(b):
         raise ValueError("xor operands must have equal length")
     return bytes(x ^ y for x, y in zip(a, b, strict=True))
-
-
-def _poprf_stand_in_y(k_r: bytes, uid: bytes, x: bytes) -> bytes:
-    return _hmac(k_r, _lp(uid) + _lp(x))
 
 
 def compute_h(k_s: bytes, uid: bytes, x: bytes, y: bytes) -> bytes:
@@ -139,45 +131,6 @@ class _UserState:
     session_nonce: bytes | None = None
 
 
-class PoprfServer(Protocol):
-    """R-side POPRF interface: evaluate(uid, x) -> y = POPRF(k_R; uid, x)."""
-
-    def evaluate(self, uid: bytes, x: bytes) -> bytes: ...
-
-
-class NonObliviousHmacPoprfServer:
-    """NON-OBLIVIOUS stand-in for a post-quantum POPRF (e.g. LeOPaRd/Pool).
-
-    y = HMAC-SHA256(k_R, len-prefixed uid || x). R necessarily sees x in
-    this call, and with a real POPRF it would not. evaluate() stores
-    nothing: x lives only in the call frame.
-    """
-
-    def __init__(self, key: bytes):
-        self._key = _as_bytes(key)
-
-    def evaluate(self, uid: bytes, x: bytes) -> bytes:
-        return _poprf_stand_in_y(self._key, _as_bytes(uid), _as_bytes(x))
-
-
-HmacPoprfStandIn = NonObliviousHmacPoprfServer
-
-
-class PoprfClient:
-    """S-side POPRF wrapper around a transient evaluate(uid, x) callable.
-
-    The callable is handed in per operation by the driver and is not part
-    of S's stored state. It forwards whatever R returns: a plain ``y`` on
-    the enrollment path, or ``(y, session_nonce)`` for a login session.
-    """
-
-    def __init__(self, evaluate: Callable[[bytes, bytes], Any]):
-        self._evaluate = evaluate
-
-    def evaluate(self, uid: bytes, x: bytes) -> Any:
-        return self._evaluate(_as_bytes(uid), _as_bytes(x))
-
-
 class RateLimiter:
     """R: holds k_R and every epoch mask key Z_t, and per-user state.
 
@@ -195,7 +148,7 @@ class RateLimiter:
         if max_consecutive_failures < 1:
             raise ValueError("max_consecutive_failures must be at least 1")
         self.k_R = secrets.token_bytes(_KEY_LEN)
-        self.poprf: PoprfServer = NonObliviousHmacPoprfServer(self.k_R)
+        self.poprf: GcPoprfServer = GcPoprfServer(self.k_R)
         self.epoch_keys: list[bytes] = [secrets.token_bytes(_KEY_LEN)]  # Z_0, Z_1, ...
         self.users: dict[bytes, _UserState] = {}
         self.max_consecutive_failures = max_consecutive_failures
@@ -236,28 +189,30 @@ class RateLimiter:
         self.poprf_evaluations += 1
         return state
 
-    def evaluate_poprf(self, uid: bytes, x: bytes) -> tuple[bytes, bytes]:
-        """Open a login session: answer one POPRF query and return (y, nonce).
+    def evaluate_poprf(self, uid: bytes, msg1: bytes) -> tuple[bytes, bytes]:
+        """Open a login session: answer one POPRF query; return (msg2, nonce).
 
-        Throttled per uid at the POPRF itself: opening a session counts as
-        an attempt (the failure counter is incremented immediately) and a
-        locked (or unknown) uid is refused with PermissionError. The fresh
-        16-byte nonce replaces any pending one, so a new session expires
-        the previous nonce. x is not stored. With the non-oblivious
-        stand-in this is the one place R sees x.
+        ``msg1`` is the client's garbled-circuit OT message (see gc_poprf);
+        R never receives ``x``. Throttled per uid at the POPRF itself:
+        opening a session counts as an attempt (the failure counter is
+        incremented immediately) and a locked (or unknown) uid is refused
+        with PermissionError. The fresh 16-byte nonce replaces any pending
+        one, so a new session expires the previous nonce. A malformed
+        msg1 raises ValueError from the POPRF server (after the attempt
+        has been charged).
         """
         uid_b = _as_bytes(uid)
         state = self._spend_attempt(uid_b, require_known=True)
         assert state is not None
         nonce = secrets.token_bytes(_NONCE_LEN)
         state.session_nonce = nonce
-        y = self.poprf.evaluate(uid_b, _as_bytes(x))
-        return y, nonce
+        return self.poprf.respond(uid_b, msg1), nonce
 
-    def evaluate_poprf_for_registration(self, uid: bytes, x: bytes) -> bytes:
-        """POPRF for (re)registration / password change.
+    def evaluate_poprf_for_registration(self, uid: bytes, msg1: bytes) -> bytes:
+        """POPRF for (re)registration / password change; return msg2 for msg1.
 
-        The caller must follow with begin_registration, which picks a fresh
+        S finishes msg2 (gc_poprf) to obtain y. The caller must follow with
+        begin_registration, which picks a fresh
         random version. For an EXISTING user this query still counts against
         the same per-uid budget as login sessions (refused when locked), and
         begin_registration does not reset that budget: otherwise a
@@ -270,7 +225,7 @@ class RateLimiter:
         """
         uid_b = _as_bytes(uid)
         self._spend_attempt(uid_b, require_known=False)
-        return self.poprf.evaluate(uid_b, _as_bytes(x))
+        return self.poprf.respond(uid_b, msg1)
 
     def begin_registration(self, uid: bytes) -> tuple[bytes, int, bytes]:
         """Pick a fresh random 16-byte version for uid; return (v, epoch, base mask).
@@ -373,12 +328,18 @@ class WebServer:
         self.records[_as_bytes(record.uid)] = record
 
     def prepare_login(
-        self, uid: bytes, pw: bytes, poprf: PoprfClient
+        self,
+        uid: bytes,
+        pw: bytes,
+        respond_poprf: Callable[[bytes, bytes], tuple[bytes, bytes]],
     ) -> tuple[bytes, int, bytes, bytes]:
         """Compute T for a typed password in one login session; return (T, c, v, nonce).
 
-        The POPRF client must be a login-session client: ``evaluate``
-        returns ``(y, nonce)``. ``T = HMAC(key=Rec XOR h, msg=nonce||uid||c||v)``.
+        ``respond_poprf`` is R's login-session entry point,
+        ``RateLimiter.evaluate_poprf``: it takes the client's msg1 and
+        returns ``(msg2, nonce)``. S builds msg1 from ``x`` locally,
+        finishes msg2 to obtain ``y``, and R never receives ``x``.
+        ``T = HMAC(key=Rec XOR h, msg=nonce||uid||c||v)``.
         A record with a wrong-length Rec (or otherwise unusable field)
         yields a zero tag instead of raising, so the attempt still reaches
         R, fails there, and consumes the session nonce.
@@ -386,7 +347,10 @@ class WebServer:
         uid_b = _as_bytes(uid)
         record = self.records[uid_b]
         x = self.compute_x(pw, record.salt)
-        y, nonce = poprf.evaluate(uid_b, x)
+        client = GcPoprfClient()
+        state, msg1 = client.request(uid_b, x)
+        msg2, nonce = respond_poprf(uid_b, msg1)
+        y = client.finish(state, msg2)
         h = self.compute_h(uid_b, x, y)
         try:
             t = compute_login_tag(_xor(record.rec, h), nonce, uid_b, record.c, record.v)
@@ -424,24 +388,17 @@ class OnionProtocol:
         self.rate_limiter = RateLimiter(max_consecutive_failures=max_consecutive_failures)
         self.server = WebServer(argon_params=argon_params)
 
-    def _poprf_client(self) -> PoprfClient:
-        """Login-session POPRF client: evaluate returns (y, session nonce)."""
-        return PoprfClient(self.rate_limiter.evaluate_poprf)
-
-    def _enrollment_poprf_client(self) -> PoprfClient:
-        """Enrollment POPRF client: evaluate returns plain y.
-
-        For an existing user this is throttled identically to a login
-        session (see evaluate_poprf_for_registration); only a previously
-        unknown uid has no budget yet.
-        """
-        return PoprfClient(self.rate_limiter.evaluate_poprf_for_registration)
-
     def _enroll(self, uid: bytes, pw: bytes) -> Record:
+        # Enrollment is throttled identically to a login session for an
+        # existing user (see evaluate_poprf_for_registration); only a
+        # previously unknown uid has no budget yet.
         uid_b = _as_bytes(uid)
         salt = secrets.token_bytes(_SALT_LEN)
         x = self.server.compute_x(pw, salt)
-        y = self._enrollment_poprf_client().evaluate(uid_b, x)
+        client = GcPoprfClient()
+        state, msg1 = client.request(uid_b, x)
+        msg2 = self.rate_limiter.evaluate_poprf_for_registration(uid_b, msg1)
+        y = client.finish(state, msg2)
         h = self.server.compute_h(uid_b, x, y)
         version, epoch, base_mask = self.rate_limiter.begin_registration(uid_b)
         record = Record(
@@ -464,7 +421,9 @@ class OnionProtocol:
         if uid_b not in self.server.records:
             return False
         try:
-            t, c, v, nonce = self.server.prepare_login(uid_b, pw, self._poprf_client())
+            t, c, v, nonce = self.server.prepare_login(
+                uid_b, pw, self.rate_limiter.evaluate_poprf
+            )
         except PermissionError:
             return False  # R refused a session: locked out, or R has no such user
         return self.rate_limiter.check_login(uid_b, nonce, c, v, t)
