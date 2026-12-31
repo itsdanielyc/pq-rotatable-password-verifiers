@@ -319,7 +319,11 @@ def check_no_signal(scheme, *, max_positions: int = 32) -> PerturbationResult:
 def candidate_no_signal_checks(*, max_positions: int = 32) -> list[PerturbationResult]:
     """Run the no-signal check for candidate schemes that import."""
     results: list[PerturbationResult] = []
-    for path in ("rpv.candidates.rcv:RecomputeVerifier", "rpv.candidates.epoch_slots:EpochSlots"):
+    for path in (
+        "rpv.candidates.rcv:RecomputeVerifier",
+        "rpv.candidates.epoch_slots:EpochSlots",
+        "rpv.candidates.mrcv:ModuleRCV",
+    ):
         mod_name, cls_name = path.split(":")
         try:
             mod = importlib.import_module(mod_name)

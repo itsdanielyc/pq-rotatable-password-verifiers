@@ -75,7 +75,11 @@ def test_direct_oracle_only_recovery():
 
 def test_no_signal_zero_for_integrity_schemes_present():
     checked = []
-    for path in ("rpv.candidates.rcv:RecomputeVerifier", "rpv.candidates.epoch_slots:EpochSlots"):
+    for path in (
+        "rpv.candidates.rcv:RecomputeVerifier",
+        "rpv.candidates.epoch_slots:EpochSlots",
+        "rpv.candidates.mrcv:ModuleRCV",
+    ):
         mod_name, cls_name = path.split(":")
         try:
             mod = importlib.import_module(mod_name)

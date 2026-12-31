@@ -36,14 +36,15 @@ from rpv.hashing import OWASP_MIN, argon2id_hash  # noqa: E402
 from rpv.interface import X_LEN, RotationNotSupported  # noqa: E402
 
 from rpv.candidates.epoch_slots import EpochSlots  # noqa: E402
+from rpv.candidates.mrcv import ModuleRCV  # noqa: E402
 from rpv.candidates.rcv import RecomputeVerifier  # noqa: E402
 from rpv.lattice.lweue import LWEUE  # noqa: E402
 
-SCHEME_CLASSES = [HmacPepper, AesPepper, NestedUE, LWEUE, EpochSlots, RecomputeVerifier]
+SCHEME_CLASSES = [HmacPepper, AesPepper, NestedUE, LWEUE, EpochSlots, RecomputeVerifier, ModuleRCV]
 
 # LWEUE-based records are about 1 MB each and slow to update, so these schemes
 # are measured on fewer records. The cap is recorded in each result.
-MAX_RECORDS = {LWEUE: 20, RecomputeVerifier: 8}
+MAX_RECORDS = {LWEUE: 20, RecomputeVerifier: 8, ModuleRCV: 50}
 
 
 def _median_ms_per_record(elapsed_batches: list[float], n: int) -> float:

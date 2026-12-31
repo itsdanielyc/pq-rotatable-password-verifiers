@@ -1,4 +1,4 @@
-# Phase 3: the login-oracle attack, two candidate schemes, and measurements
+# Phase 3: the login-oracle attack, candidate schemes, and measurements
 
 Draft, 2026-12-31. Builds on [01](01-novelty-and-prior-art.md) and
 [02](02-threat-model.md). Every number here comes from code in this
@@ -65,7 +65,7 @@ The conclusion we can state is narrower: **a CPA-only noisy scheme gives
 no guarantee in this setting, and for LWEUE the key falls. Integrity, or
 an exact-match verification, is therefore a requirement, not an option.**
 
-**Against the two candidates below** the attack had no signal. At default
+**Against the candidates below** the attack had no signal. At default
 parameters, 33 sampled single-bit perturbations each were all rejected. At
 small parameters (EpochSlots with T = 2; RCV with n = 16), every byte of
 the record was flipped at two bit positions, and every flip was rejected
@@ -165,6 +165,42 @@ whose updates can be derandomised.
 Check status: reviewed by Kauri: nothing blocks; documentation caveats and
 regression tests requested (being added).
 
+### Candidate C: ModuleRCV over Module-LWE
+
+`src/rpv/candidates/mrcv.py`. ModuleRCV keeps RCV's exact-recomputation
+shell but replaces plain-LWE LWEUE with a Module-LWE key-switching base
+(ring `Z_q[X]/(X^256+1)`, `q = 8380417`, module rank 5, SHAKE-256
+sampling), so records shrink from 1 MB to **4,617 bytes** and a rotation
+token is **11,561 bytes sent once**. Single token: yes. Post-quantum:
+yes, by the same kind of estimate as LWEUE (below). Integrity: yes, by
+exact comparison, and the no-signal perturbation check accepts nothing
+(0/33). One-way: yes in the forward direction — an old key plus a token
+does not give the new key — but with a **backward leak**: the new key
+plus the tokens re-derives every older secret (the key-switch form
+makes `s_old` a rounded quotient of `beta - <alpha, s_new>`), so a
+key-holder compromise at epoch `e` still exposes every older snapshot.
+Measured on this laptop (Python prototype): protect about 0.5 ms,
+database update about 3 ms, and **verify after 10 rotations about
+38 ms** (median of 5), against RCV's 445 ms at 1 MB per record. Caveats:
+same determinism leak and no rollback protection as RCV
+([02 §4.3](02-threat-model.md)); verify cost still grows with epochs
+since creation, so `refresh()` at login is still needed. Noise grows by
+roughly 3,970 (std) per rotation, accumulating as about 3,970·sqrt(t)
+(about 28k at 50 rotations, about 56k at 200) against a `q/4` margin of
+about 2.1 million, so decryption stays correct for thousands of
+rotations, and verify does not depend on decryption anyway; `rekey()`
+resets the noise. Retired-secret sensitivity: anyone holding a retired
+epoch-`c` secret plus the public tokens can offline-attack records
+created at epoch `<= c` and forge records claiming creation epoch `c`
+that verify under the newest key, so without rekeying records to the
+current epoch and retiring old creation epochs a retired secret stays
+sensitive for records created at or before its epoch. The security level is an estimate by
+analogy (same `q` and secret distribution as ML-DSA, `n = 1280`), **not**
+run through the lattice estimator.
+
+Check status: passes the acceptance check and `tests/test_mrcv.py` in
+this repository; independent review pending.
+
 ## 4. Measurements (RQ4, RQ5)
 
 Laptop, Intel Core (16 logical CPUs), Windows 11, Python 3.14.5,
@@ -182,13 +218,18 @@ dominates every login below except RCV's, which is about as slow.
 | LWEUE [Jiang20] | yes | yes | **no: key falls in 31k logins** | no | 1.0 MB | 22.9 KB once | 4.9 ms | ~0 | 37 ms | 5.2 ms |
 | **EpochSlots (A)**, T = 12 | yes (public) | yes | yes* | yes | 14.1 KB | 8 B once | 0.18 ms | 0 (refresh every T epochs: 0.6 ms) | 0.01 ms | 0.13 ms |
 | **RCV over LWEUE (B)** | yes | yes | yes | inherits (no) | 1.0 MB | 22.9 KB once | 35 ms | ~0 | 41 ms | 445 ms |
+| **ModuleRCV (C)** | yes | yes | yes | yes† | 4,617 B | 11,561 B once | 0.24 ms | 0.05 ms | 2.9 ms | 38 ms |
 
 \* assuming epoch public keys stay secret (§2); see
 `test_public_keys_allow_forgery_documented_limitation`.
+† forward one-way only: the new key plus the tokens re-derives every
+older secret (backward leak, §3 Candidate C), and a retired secret
+stays sensitive for records created at or before its epoch until they
+are rekeyed to the current epoch and old creation epochs retired.
 
 "PQ update: yes" means the update mechanism uses only primitives believed
 post-quantum. For AES and Nested this is the Grover argument (NIST PQC
-FAQ); for EpochSlots it is ML-KEM-768 (FIPS 203). For LWEUE and RCV it is
+FAQ); for EpochSlots it is ML-KEM-768 (FIPS 203). For LWEUE, RCV and ModuleRCV it is
 an LWE parameter estimate that was **not** checked with the lattice
 estimator (see [README](README.md)). These are arguments, not tests.
 
@@ -197,8 +238,9 @@ n ≤ 64 to stay fast). Reproduce it with
 `uv run python -m rpv.attacks.login_oracle --n 1024`, which takes about
 3 minutes.
 
-LWEUE and RCV were measured on 20 and 8 records (1 MB each). The others
-used 200.
+LWEUE and RCV were measured on 20 and 8 records (1 MB each); ModuleRCV
+is capped at 50 records in `bench/run.py`. The others used 200. The
+ModuleRCV row above was measured on 50 records with the same harness.
 
 **Reading the table:**
 
@@ -215,20 +257,20 @@ used 200.
   ring/module-LWE instantiation would be much smaller. For scale, an
   ML-KEM-768 ciphertext carries a 256-bit message in 1,088 bytes, which is
   about 1,000× smaller. A module-LWE UE ciphertext would be somewhat larger
-  than that, because updates need noise headroom. This estimate has not
-  been derived for a concrete scheme. That is not implemented here, and is the obvious next step
-  for RCV.
+  than that, because updates need noise headroom. ModuleRCV (above)
+  implements that step at 4.6 KB per record, with the backward-leak
+  caveat stated there.
 
 ## 5. Where this leaves the research questions
 
 - **RQ1** (rotate without password or hash). Yes, by several routes. With
-  integrity and single-token rotation together: yes, for both candidates,
+  integrity and single-token rotation together: yes, for the candidates,
   each with a stated trade-off.
 - **RQ2** (adapt PQ UE to passwords). Published PQ single-token UE cannot
   be used as is (§1). Exact recomputation (RCV) is a generic adapter for
   schemes with derandomisable updates.
 - **RQ3** (snapshots, expired keys, tokens). See each candidate's
-  weaknesses. Neither candidate achieves everything ideal UE would. The
+  weaknesses. No candidate achieves everything ideal UE would. The
   open target remains a scheme with integrity, one-way updates, *and*
   forward security, from standard assumptions.
 - **RQ4 / RQ5.** See §4.

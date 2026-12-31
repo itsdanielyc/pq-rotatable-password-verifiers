@@ -35,7 +35,7 @@ step; `git log` shows which checker reviewed what).
 4. **Rollback protection needs trusted state** at the key holder. This is
    inherent whenever the database applies the tokens.
    [02 §4.3](02-threat-model.md)
-5. **Version 2: two candidate schemes**, each closing the gap with a
+5. **Version 2: candidate schemes**, each closing the gap with a
    stated trade-off. [03 §2–3](03-attack-and-candidates.md)
    - **EpochSlots** (ML-KEM-768 + AES): tokenless rotation, integrity and
      one-way updates from NIST-standard primitives; 14 KB per record.
@@ -49,7 +49,27 @@ step; `git log` shows which checker reviewed what).
      - the key holder keeps the token history, which costs forward
        security;
      - login cost grows with epochs since the record was created.
-6. **Version 1: measurements** of all six schemes are in
+   - **ModuleRCV** (Module-LWE version of RCV, done): the same exact
+     recomputation over Module-LWE key switching, so records are about
+     4.6 KB (not 1 MB) and updates are one-way — an old key plus a token
+     does not give the new key. Caveats, plainly: it is
+     backward-leak unidirectional (the new key plus the tokens
+     re-derives every older key, so a key-holder compromise at epoch
+     `e` exposes every older snapshot); same-uid-and-password records
+     within an epoch are byte-identical (determinism leak); rollback is
+     not prevented (needs key-holder state, [02 §4.3](02-threat-model.md));
+     the security level is an estimate by analogy (same `q` and secret
+     distribution as ML-DSA, module rank 5, `n = 1280`), not run through
+     the lattice estimator; noise grows by roughly 3,970 (std) per
+      rotation, accumulating as about 3,970·sqrt(t) (about 28k at 50,
+      about 56k at 200 rotations, `q/4` margin about 2.1 million), and
+      rekey resets the noise, so decryption stays correct for thousands
+     of rotations. A retired secret stays sensitive for records created
+     at or before its epoch (offline dictionary attacks and forgeries
+     claiming that creation epoch) until those records are rekeyed to
+     the current epoch and old creation epochs retired.
+6. **Version 1: measurements** of the benchmarked schemes (the six
+   version-1 schemes plus ModuleRCV) are in
    [03 §4](03-attack-and-candidates.md). The AES-in-HSM baseline is very
    hard to beat on cost. Plain-LWE updatable encryption costs about 1 MB
    per password.
@@ -85,10 +105,6 @@ step; `git log` shows which checker reviewed what).
   production use: PCG64 sampling, and no constant-time guarantees beyond
   `compare_digest`.
 - **Not implemented:**
-  - a ring/module-LWE version, which would make records far smaller (an
-    ML-KEM-768 ciphertext is 1,088 B per 256-bit message; not derived for
-    a UE scheme);
-  - a unidirectional lattice base for RCV;
   - multi-recipient KEM compression for EpochSlots (about 4 KB per record);
   - a real post-quantum POPRF for OnionPHE.
 
@@ -97,7 +113,7 @@ step; `git log` shows which checker reviewed what).
 - `src/rpv/interface.py`: the scheme interface.
 - `src/rpv/baselines/`: HMAC pepper, AES pepper, Nested.
 - `src/rpv/lattice/`: LWEUE.
-- `src/rpv/candidates/`: EpochSlots, RCV.
+- `src/rpv/candidates/`: EpochSlots, RCV, ModuleRCV.
 - `src/rpv/attacks/`: the login-oracle attack.
 - `src/rpv/hardening/`: OnionPHE.
 - `tests/`: `test_conformance.py` is the acceptance suite every scheme must
