@@ -62,9 +62,10 @@ the record was flipped at two bit positions, and every flip was rejected
 
 Check status: reviewed by checker Larch, who reproduced 30,724 logins at
 n = 1024 independently and found no use of forbidden information. Test
-hardening Larch requested has been added: an independent login counter, a
-closure-free oracle, cracking that fails with a wrong key, and the
-exhaustive small-parameter sweep.
+hardening Larch requested has been added: an independent login counter, cracking that fails with a wrong key, and the
+exhaustive small-parameter sweep with an independently counted oracle and a
+positive control. Provenance (the attack reads no key material) rests on
+code review by Larch, not on a sandbox.
 
 ## 2. Candidate A: EpochSlots (pre-encryption to future epoch keys)
 

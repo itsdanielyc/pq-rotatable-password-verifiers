@@ -176,6 +176,32 @@ def test_database_forgery_with_public_key_only_rejected():
     assert not scheme.verify(key, b"alice", attacker_x, forged)
 
 
+def test_database_forgery_with_public_fo_key_rejected():
+    """Deterministic mint using only public data: FO key derived from p, not s.
+
+    If RCV ever derived its FO key from public values, this forgery would verify.
+    """
+    import hashlib
+    import hmac as _hmac
+
+    import numpy as np
+
+    from rpv.candidates import rcv as rm
+    from rpv.lattice.lweue import _message_bits, _pack_u32
+
+    scheme = RecomputeVerifier()
+    key = scheme.keygen()
+    attacker_x = _x()
+    lk = key.current
+    bits = np.unpackbits(np.frombuffer(_message_bits(b"alice", attacker_x), dtype=np.uint8)).astype(np.int64)
+    k_fo_public = hashlib.sha256(rm._FO_DOMAIN + _pack_u32(lk.p)).digest()
+    rho = _hmac.new(k_fo_public, rm._len_prefixed(b"alice") + attacker_x, hashlib.sha256).digest()
+    c1, c2 = scheme.lweue._encrypt(lk.p, bits, rm._generator(rho))
+    forged = bytes([1]) + key.epoch.to_bytes(8, "big") + _pack_u32(c1) + _pack_u32(c2)
+    assert scheme.lweue.verify(lk, b"alice", attacker_x, forged[_HEADER_LEN:])
+    assert not scheme.verify(key, b"alice", attacker_x, forged)
+
+
 def test_first_c1_coefficient_tamper_rejected():
     scheme = RecomputeVerifier()
     key = scheme.keygen()

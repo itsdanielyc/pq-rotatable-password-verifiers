@@ -93,13 +93,15 @@ def test_no_signal_zero_for_integrity_schemes_present():
 
 
 class _CountingOracle:
-    """Closure-free login oracle with an independent call counter.
+    """Login oracle that independently counts calls and accepted answers.
 
-    No __closure__ or __dict__ to read, so the attack cannot reach the key by
-    introspecting the callable it was given.
+    It has no __closure__ or __dict__, so it blocks the closure path used in a
+    checker's mutation test. It is NOT introspection-proof (the key is reachable
+    through the inner function's defaults); the attack's provenance rests on code
+    review and on the independent call count, not on this object.
     """
 
-    __slots__ = ("_verify", "calls")
+    __slots__ = ("_verify", "calls", "accepted")
 
     def __init__(self, scheme, key, uid, x):
         def verify(rec, _s=scheme, _k=key, _u=uid, _x=x):
@@ -107,10 +109,13 @@ class _CountingOracle:
 
         self._verify = verify
         self.calls = 0
+        self.accepted = 0
 
     def __call__(self, rec: bytes) -> bool:
         self.calls += 1
-        return bool(self._verify(rec))
+        ok = bool(self._verify(rec))
+        self.accepted += ok
+        return ok
 
 
 def test_reported_logins_match_independent_count():
@@ -163,3 +168,12 @@ def test_exhaustive_single_bit_sweep_small_parameters(which):
     assert res.tried == 2 * len(record)
     assert res.accepted == 0
     assert oracle.calls == res.tried + 1
+    assert oracle.accepted == 1  # only the unmodified base record, counted independently
+
+
+def test_perturbation_counter_positive_control():
+    """An oracle that accepts everything must be reported as accepting everything."""
+    from rpv.attacks.login_oracle import count_accepted_perturbations
+
+    res = count_accepted_perturbations(bytes(64), lambda rec: True, positions=list(range(64)))
+    assert res.tried == 64 and res.accepted == 64
