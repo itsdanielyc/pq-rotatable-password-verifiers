@@ -35,14 +35,31 @@ point:
   exact verification.
 - **Isogeny group actions** would give `F_k(x) = k ⋆ H(x)` and the update
   `Δ ⋆ Y`, but only with a hash `H` into the set of curves whose relation to
-  a base curve is unknown. No such hash is known for CSIDH-type sets. With
-  the Naor–Reingold form instead, updating every key component again
-  depends on `x`. (Analysis by the Chief; to be checked against the
-  isogeny OPRF literature.)
+  a base curve is unknown. That hash is a recognised open problem. Boneh,
+  Kogan and Woo: "there is no known way to construct a hash function that
+  maps its inputs to uniformly sampled elements in an isogeny class, without
+  learning additional information" [BKW20]. Castryck, Panny and Vercauteren:
+  "how to hash into a supersingular isogeny graph without revealing a path
+  to a known base curve … remains open both in the SIDH … and the CSIDH
+  setting" [CPV20]. See also [BBD+24]. Meers and Riepel state that an
+  updatable PRF "requires hashing into the group … still an open question
+  for isogeny-based group actions" [MR24]. CSIDH OPRFs therefore use the
+  Naor–Reingold form [BKW20], [HHM+24]. For that form, updating every key
+  component again depends on `x`. The OPRF survey: "none of the
+  non-hash-based OPRFs, namely the NR/DY-based ones, provide updatability"
+  [CHL22].
 - **Post-quantum OPRFs** (Pool, LeOPaRd, 2Hash, Albrecht–Gur, Beasley)
-  offer no rotation token ([01 §3](01-novelty-and-prior-art.md)).
+  offer no rotation token ([01 §3](01-novelty-and-prior-art.md)). The survey
+  says "the literature does not provide any definition or construction of a
+  UC-secure OPRF with key rotation", and calls an updatable UC-secure OPRF
+  "an interesting open problem" [CHL22].
+- **Exact key homomorphism is ruled out over abelian groups.** "Unbounded
+  (or exact) key-homomorphic weak PRFs over abelian groups are impossible in
+  the quantum world" [AMP19]. The result assumes abelian input and output
+  groups, so it does not cover set-valued group-action outputs; that is the
+  isogeny case above.
 
-**Working conjecture:** the missing primitive is an *exact,
+**Working conjecture (consistent with every source above):** the missing primitive is an *exact,
 input-independent key-updatable PRF* (or an oblivious hash into a
 group-action set). Without one, a post-quantum scheme must give up one of
 the goals. The candidate below keeps 1, 2, 3 and 5. It keeps half of 4: it
@@ -97,6 +114,28 @@ input existed post-quantum, R could keep one cumulative key per epoch
 instead of every `Z_t`. That would close the remaining healing gap. The
 gap sits exactly where the missing primitive would go.
 
+## 3a. Closest prior work
+
+No scheme found keeps the rate limiter's PRF key fixed and heals through a
+rotatable mask layer, or uses the rate limiter's per-user state for
+rollback (negative web search, 2026-12-31).
+
+- **HildeGUARD** [BGS25] encrypts records under a server symmetric key, but
+  rotates the rate limiter's discrete-log PRF key too. Not post-quantum.
+- **UC-PHE** [AB+25] keeps `k_S + k_R` constant across rotations, using
+  bilinear groups. Not post-quantum.
+- **PW-Hero** [JWW22] uses a discrete-log token. It keeps per-user
+  rate-limit counters, but no rollback check was found.
+- **Poddar et al.** [Poddar26] is lattice-based, but rotates **per user**:
+  about 2.3 kB and 1.3 ms per user, sent online by the secure server.
+  OnionPHE's token is 32 bytes for all users.
+
+Post-quantum *partially oblivious* PRFs for the POPRF slot: LeOPaRd
+(malicious security, about 138 kB, per-tag query bound by counting)
+[LeOPaRd]; Pool (semi-honest, 11.9 kB, under 2 ms) [Pool]; and the Torus
+POPRF (amortised 10 kB plus a 2.5 MB setup) [ADDG24]. Any OPRF can also be
+turned into a POPRF with per-tag derived keys [CHL22].
+
 ## 4. Prototype plan
 
 `src/rpv/hardening/`, outside the single-key-holder `VerifierScheme`
@@ -112,3 +151,20 @@ interface, because this architecture has two parties:
   rollback rejection after a password change; healing after R compromise;
   hiding after S compromise (every guess costs an R query); and a test that
   documents the failing case (S compromise followed by R compromise).
+
+## References
+
+Opened by the Olive scout, 2026-12-31, unless they appear in [01](01-novelty-and-prior-art.md):
+
+- [AB+25] Abdolmaleki, Baecker, Gerhart, Graf, Khalili, Rausch, Schröder. *Universally Composable Password-Hardened Encryption.* ASIACRYPT 2025. https://eprint.iacr.org/2025/1647
+- [ADDG24] Albrecht, Davidson, Deo, Gardham. *Crypto Dark Matter on the Torus.* EUROCRYPT 2024. https://eprint.iacr.org/2023/232
+- [AMP19] Alamati, Montgomery, Patranabis. *Symmetric Primitives with Structured Secrets.* CRYPTO 2019. https://eprint.iacr.org/2019/608
+- [BBD+24] Booher et al. *Failing to hash into supersingular isogeny graphs.* arXiv:2205.00135. https://arxiv.org/abs/2205.00135
+- [BGS25] Baecker, Gerhart, Schröder. *Password-Hardened Encryption Revisited.* ASIACRYPT 2025. https://eprint.iacr.org/2025/1453
+- [BKW20] Boneh, Kogan, Woo. *Oblivious Pseudorandom Functions from Isogenies.* ASIACRYPT 2020. https://eprint.iacr.org/2020/1532
+- [CHL22] Casacuberta, Hesse, Lehmann. *SoK: Oblivious Pseudorandom Functions.* https://eprint.iacr.org/2022/302
+- [CPV20] Castryck, Panny, Vercauteren. *Rational isogenies from irrational endomorphisms.* EUROCRYPT 2020. https://eprint.iacr.org/2019/1202
+- [HHM+24] Heimberger, Hennerbichler, Meisingseth, Ramacher, Rechberger. *OPRFs from Isogenies: Designs and Analysis.* AsiaCCS 2024. https://eprint.iacr.org/2023/639
+- [JWW22] Jia, Wu, Wang. *PW-Hero.* SRDS 2022. https://eprint.iacr.org/2022/792
+- [MR24] Meers, Riepel. *CCA Secure Updatable Encryption from Non-Mappable Group Actions.* PQCrypto 2024. https://eprint.iacr.org/2024/499
+- [Pythia], [PHE], [Pool], [LeOPaRd], [BP14], [BLMR13], [Poddar26]: see 01.
