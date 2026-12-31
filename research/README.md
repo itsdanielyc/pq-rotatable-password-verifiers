@@ -1,29 +1,106 @@
 # Research: post-quantum rotatable password verifiers
 
-Status page. Newest first.
+Status page for the proposal *Post-Quantum Rotatable Password Verifiers*.
+Work is on branch `research/rotatable-verifiers` (one commit per accepted
+step; `git log` shows which checker reviewed what).
 
-## Status (2026-12-31)
+## Findings, in one page (2026-12-31)
 
-- **Done:** [01 Novelty and prior art](01-novelty-and-prior-art.md). The
-  problem is real. The proposal's section 4 is already industry practice.
-  The open gap: a post-quantum, single-token (ciphertext-independent) scheme
-  with both integrity and one-way updates. Two independent checks found no
-  existing scheme that closes it.
-- **Draft:** [02 Threat model and definitions](02-threat-model.md). Its
-  findings:
-  - Logging in gives an attacker a "plaintext-checking oracle", which the
-    standard updatable-encryption security models leave out.
-  - Rollback protection needs a small amount of trusted state at the key
-    holder.
-- **In progress:**
-  - Version 1: implementing and benchmarking four schemes.
-  - The H1 attack demo.
-  - Version 2 candidate design.
+1. **The problem is real but mostly solved in practice.**
+   - Changing an HMAC pepper forces password resets (OWASP), and NIST gives
+     no rotation method.
+   - Encrypting the Argon2id output with AES and re-encrypting inside an HSM
+     (proposal §4) is already published practice, and it is already
+     post-quantum.
+   - [01](01-novelty-and-prior-art.md)
+2. **The open gap is narrow.** No published scheme found is post-quantum,
+   rotates with a single token, *and* has both integrity and one-way
+   updates. Two independent literature checks confirmed this.
+   [01](01-novelty-and-prior-art.md)
+3. **New result: login is a key-recovery oracle.** Every published
+   post-quantum single-token updatable encryption scheme with one-way
+   updates is CPA-only. Used as a password verifier, such a scheme lets
+   anyone who can register recover the organisation's whole key from login
+   answers.
+   - Demonstrated against LWEUE: **30,724 logins at full parameters (about
+     2.5 minutes); exact key; victims' passwords cracked.**
+   - The technique is known (key-mismatch and IND-CPA^D attacks); the
+     application to password verifiers was not found in the literature.
+   - [02](02-threat-model.md), [03 §1](03-attack-and-candidates.md)
+4. **Rollback protection needs trusted state** at the key holder. This is
+   inherent whenever the database applies the tokens.
+   [02 §4.3](02-threat-model.md)
+5. **Version 2: two candidate schemes**, each closing the gap with a
+   stated trade-off. [03 §2–3](03-attack-and-candidates.md)
+   - **EpochSlots** (ML-KEM-768 + AES): tokenless rotation, integrity and
+     one-way updates from NIST-standard primitives; 14 KB per record.
+     Trade-offs:
+     - stolen snapshots stay open to epoch keys for a window of `T`
+       epochs;
+     - the epoch public keys must stay secret.
+   - **RecomputeVerifier** (generic adapter): the key holder recomputes the
+     expected record from the candidate password and compares bytes, so a
+     tampered record reveals nothing. Trade-offs:
+     - the key holder keeps the token history, which costs forward
+       security;
+     - login cost grows with epochs since the record was created.
+6. **Version 1: measurements** of all six schemes are in
+   [03 §4](03-attack-and-candidates.md). The AES-in-HSM baseline is very
+   hard to beat on cost. Plain-LWE updatable encryption costs about 1 MB
+   per password.
+7. **Version 3: post-quantum hardening with rotation (OnionPHE).**
+   [04](04-oblivious-hardening.md)
+   - The barrier is confirmed in the literature: no exact key-homomorphic
+     post-quantum PRF, and no hash into isogeny sets.
+   - The candidate keeps hiding, rate limiting, single-token rotation,
+     healing after a rate-limiter compromise, and rollback protection.
+   - Its documented gap: no healing when the server is compromised first
+     and the rate limiter later.
+   - The prototype uses a labelled *non-oblivious* stand-in for the
+     post-quantum POPRF.
+
+## Documents
+
+| | Content | Status |
+|---|---|---|
+| [01](01-novelty-and-prior-art.md) | Literature review and novelty | checked twice (Birch, Cedar) |
+| [02](02-threat-model.md) | Threat model and definitions | draft; Fern checked the attack's novelty |
+| [03](03-attack-and-candidates.md) | Attack, versions 1 and 2, measurements | draft; every result checked (see the file) |
+| [04](04-oblivious-hardening.md) | Version 3 design and barrier | draft; barrier checked (Olive); prototype attacked (Pine, Rue) |
+
+## What is not done or not proven
+
+- **No formal security proofs.** Everything is an argument plus tests.
+- **LWEUE security level not checked with the lattice estimator.**
+  - A checker's replica of its primal attack calculation gives about
+    200-bit classical core-SVP.
+  - Dual and hybrid attacks were not run.
+- **Python prototypes.** Timings show orders of magnitude only. Not for
+  production use: PCG64 sampling, and no constant-time guarantees beyond
+  `compare_digest`.
+- **Not implemented:**
+  - a ring/module-LWE version, which would make records about 100× smaller;
+  - a unidirectional lattice base for RCV;
+  - multi-recipient KEM compression for EpochSlots (about 4 KB per record);
+  - a real post-quantum POPRF for OnionPHE.
 
 ## Code
 
-- `src/rpv/`: schemes behind one interface (`interface.py`).
-- `tests/test_conformance.py`: the acceptance check every scheme must pass.
-- `bench/run.py`: benchmarks.
+- `src/rpv/interface.py`: the scheme interface.
+- `src/rpv/baselines/`: HMAC pepper, AES pepper, Nested.
+- `src/rpv/lattice/`: LWEUE.
+- `src/rpv/candidates/`: EpochSlots, RCV.
+- `src/rpv/attacks/`: the login-oracle attack.
+- `src/rpv/hardening/`: OnionPHE.
+- `tests/`: `test_conformance.py` is the acceptance suite every scheme must
+  pass.
+- `bench/run.py`: the benchmark; results are in `bench/results/`.
 
-Run: `uv run pytest -q` and `uv run python bench/run.py --n 1000`.
+Run:
+
+```
+uv sync
+uv run pytest -q                              # all tests, about 2 minutes
+uv run python -m rpv.attacks.login_oracle     # attack demo
+uv run python bench/run.py --n 200 --out bench/results/<name>.json
+```
