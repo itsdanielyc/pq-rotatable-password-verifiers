@@ -421,6 +421,7 @@ def _hash_t(packed_t: bytes, request_id: bytes, index: int) -> list[int]:
     out: list[int] = []
     length = 3 * 1600  # expected need is well under this; grow if unlucky
     while len(out) < _COEFFS:
+        out = []  # SHAKE prefixes are consistent: restart on the longer stream
         stream = shake.digest(length)
         for i in range(0, length - 2, 3):
             b0, b1, b2 = stream[i], stream[i + 1], stream[i + 2]

@@ -338,3 +338,58 @@ def test_rate_limiter_budget_counts_each_evaluation():
     with pytest.raises(ValueError):
         rate_limiter.evaluate_poprf(UID, b"junk")
     assert rate_limiter.poprf_evaluations == before + 3
+
+
+# -- pinning tests for invariants a checker's mutants slipped past (Robin) --
+
+
+def test_delta_and_session_are_fresh_per_respond(monkeypatch):
+    seen = []
+    real = gc_poprf._garble_circuit
+
+    def spy(k_uid, session_id, delta):
+        seen.append((session_id, delta))
+        return real(k_uid, session_id, delta)
+
+    monkeypatch.setattr(gc_poprf, "_garble_circuit", spy)
+    server = GcPoprfServer(secrets.token_bytes(32))
+    client = GcPoprfClient()
+    for _ in range(2):
+        _state, msg1 = client.request(b"alice", secrets.token_bytes(32))
+        server.respond(b"alice", msg1)
+    (s1, d1), (s2, d2) = seen
+    assert d1 != d2 and s1 != s2
+    assert d1 & 1 and d2 & 1
+    assert d1.bit_length() > 200 and d2.bit_length() > 200  # full-width random
+
+
+def test_hash_t_is_uniform_rejection_sampling():
+    # Known answer: H_t equals the first 1024 accepted 12-bit values (< q) of
+    # SHAKE-256 over the documented input; a mod-q sampler would differ.
+    packed = bytes(range(256)) * 6
+    rid = b"\x07" * 32
+    got = gc_poprf._hash_t(packed, rid, 5)
+    stream = hashlib.shake_256(b"rpv-gc-ot-ht" + rid + (5).to_bytes(4, "big") + packed).digest(4800)
+    want = []
+    for i in range(0, len(stream) - 2, 3):
+        b0, b1, b2 = stream[i : i + 3]
+        for v in (b0 | ((b1 & 0x0F) << 8), (b1 >> 4) | (b2 << 4)):
+            if v < 3329 and len(want) < 1024:
+                want.append(v)
+    assert got == want
+    # Distribution: the fraction of values <= 766 is ~0.23 for uniform mod
+    # 3329, but ~0.37 for a "% 3329" sampler over 12-bit values.
+    vals = []
+    for idx in range(40):
+        vals += gc_poprf._hash_t(packed, rid, idx)
+    frac = sum(v <= 766 for v in vals) / len(vals)
+    assert 0.21 < frac < 0.25
+
+
+def test_label_hash_tweaks_are_domain_separated():
+    lab = secrets.randbits(256)
+    sid_a, sid_b = b"\x01" * 32, b"\x02" * 32
+    base = gc_poprf._hash_label(lab, sid_a, 7, 0)
+    assert base != gc_poprf._hash_label(lab, sid_b, 7, 0)  # session
+    assert base != gc_poprf._hash_label(lab, sid_a, 8, 0)  # gate
+    assert base != gc_poprf._hash_label(lab, sid_a, 7, 1)  # slot
