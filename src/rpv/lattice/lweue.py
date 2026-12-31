@@ -198,8 +198,10 @@ class LWEUEKey:
     epoch: int = 0
 
 
-def _mul_mod(X: np.ndarray, Y: np.ndarray, q: int) -> np.ndarray:
-    """(X @ Y) % q exactly, for int64 inputs with entries < 2^32 in magnitude
+def mul_mod(X: np.ndarray, Y: np.ndarray, q: int) -> np.ndarray:
+    """Wrapper seam for derived schemes (RCV); not part of the VerifierScheme interface.
+
+    (X @ Y) % q exactly, for int64 inputs with entries < 2^32 in magnitude
     (call sites reduce mod q first; R entries are small and signed).
 
     float64 matmul is exact while every partial sum stays below 2^53, so we
@@ -246,20 +248,35 @@ def _mul_mod(X: np.ndarray, Y: np.ndarray, q: int) -> np.ndarray:
     return acc
 
 
-def _pack_u32(arr: np.ndarray) -> bytes:
+_mul_mod = mul_mod
+
+
+def pack_u32(arr: np.ndarray) -> bytes:
+    """Wrapper seam for derived schemes (RCV); not part of the VerifierScheme interface."""
     return np.asarray(arr, dtype=np.int64).astype("<u4").tobytes()
 
 
-def _unpack_u32(data: bytes, count: int) -> np.ndarray:
+_pack_u32 = pack_u32
+
+
+def unpack_u32(data: bytes, count: int) -> np.ndarray:
+    """Wrapper seam for derived schemes (RCV); not part of the VerifierScheme interface."""
     if len(data) != count * 4:
         raise ValueError(f"expected {count * 4} bytes, got {len(data)}")
     return np.frombuffer(data, dtype="<u4").astype(np.int64)
 
 
-def _message_bits(uid: bytes, x: bytes) -> bytes:
+_unpack_u32 = unpack_u32
+
+
+def message_bits(uid: bytes, x: bytes) -> bytes:
+    """Wrapper seam for derived schemes (RCV); not part of the VerifierScheme interface."""
     if len(x) != X_LEN:
         raise ValueError(f"x must be {X_LEN} bytes (Argon2id output)")
     return hashlib.sha256(len(uid).to_bytes(8, "big") + uid + x).digest()
+
+
+_message_bits = message_bits
 
 
 class LWEUE:
@@ -415,15 +432,27 @@ class LWEUE:
 
     def apply(self, token: bytes, record: bytes) -> bytes:
         """Fig. 20 Upd: re-randomise under p_new from the token; no key needed."""
+        return self.update_with_rng(token, record, self._rng())
+
+    def update_with_rng(
+        self, token: bytes, record: bytes, rng: np.random.Generator
+    ) -> bytes:
+        """Wrapper seam for derived schemes (RCV); not part of the VerifierScheme interface.
+
+        Fig. 20 Upd as in ``apply``, but the fresh encryption of zero
+        under ``p_new`` draws its randomness from ``rng`` instead of
+        this instance's generator, so a derived scheme can make the
+        update publicly reproducible.
+        """
         prm = self.params
-        ds = _unpack_u32(token[: prm.n * 4], prm.n)
-        p_new = _unpack_u32(token[prm.n * 4 :], prm.m)
-        c1, c2 = self._parse_record(record)
-        c1f, c2f = self._encrypt(p_new, np.zeros(prm.t, dtype=np.int64), self._rng())
+        ds = unpack_u32(token[: prm.n * 4], prm.n)
+        p_new = unpack_u32(token[prm.n * 4 :], prm.m)
+        c1, c2 = self.parse_record(record)
+        c1f, c2f = self.encrypt_bits(p_new, np.zeros(prm.t, dtype=np.int64), rng)
         c1_new = (c1 + c1f) % prm.q
-        shift = _mul_mod(ds[None, :], c1, prm.q)[0]
+        shift = mul_mod(ds[None, :], c1, prm.q)[0]
         c2_new = (c2 + shift + c2f) % prm.q
-        return _pack_u32(c1_new) + _pack_u32(c2_new)
+        return pack_u32(c1_new) + pack_u32(c2_new)
 
     # -- decryption helpers (also the attack-demo surface) -----------------
 
@@ -477,13 +506,17 @@ class LWEUE:
         ):
             raise ValueError("key entries must lie in [0, q)")
 
-    def _parse_record(self, record: bytes) -> tuple[np.ndarray, np.ndarray]:
+    def parse_record(self, record: bytes) -> tuple[np.ndarray, np.ndarray]:
+        """Wrapper seam for derived schemes (RCV); not part of the VerifierScheme interface."""
         if not isinstance(record, (bytes, bytearray, memoryview)):
             raise ValueError("record must be bytes-like")
         prm = self.params
-        c1 = _unpack_u32(record[: prm.n * prm.t * 4], prm.n * prm.t).reshape(prm.n, prm.t)
-        c2 = _unpack_u32(record[prm.n * prm.t * 4 :], prm.t)
+        c1 = unpack_u32(record[: prm.n * prm.t * 4], prm.n * prm.t).reshape(prm.n, prm.t)
+        c2 = unpack_u32(record[prm.n * prm.t * 4 :], prm.t)
         return c1, c2
+
+    def _parse_record(self, record: bytes) -> tuple[np.ndarray, np.ndarray]:
+        return self.parse_record(record)
 
     def _raw_values(self, s: np.ndarray, c1: np.ndarray, c2: np.ndarray) -> np.ndarray:
         """(c2 - s^T.C1) mod q, in [0, q). Bit centres are 0 and (q-1)//2;
@@ -492,8 +525,12 @@ class LWEUE:
         prm = self.params
         return (c2 - _mul_mod(s[None, :], c1, prm.q)[0]) % prm.q
 
-    def _encrypt(self, p: np.ndarray, bits: np.ndarray, rng: np.random.Generator) -> tuple[np.ndarray, np.ndarray]:
-        """LWEPKE.Enc(p, bits): C1 = A^T.R, c2 = p^T.R + e' + offset.bits."""
+    def encrypt_bits(self, p: np.ndarray, bits: np.ndarray, rng: np.random.Generator) -> tuple[np.ndarray, np.ndarray]:
+        """Wrapper seam for derived schemes (RCV); not part of the VerifierScheme interface.
+
+        LWEPKE.Enc(p, bits): C1 = A^T.R, c2 = p^T.R + e' + offset.bits,
+        with randomness drawn from ``rng``.
+        """
         prm = self.params
         R = rng.integers(-prm.r_bound, prm.r_bound + 1, size=(prm.m, prm.t), dtype=np.int64)
         if prm.m * prm.q * prm.r_bound < _EXACT_LIMIT:
@@ -501,8 +538,11 @@ class LWEUE:
                 self._At_f = np.ascontiguousarray(self._A.T.astype(np.float64))
             c1 = (self._At_f @ R.astype(np.float64)).astype(np.int64) % prm.q
         else:
-            c1 = _mul_mod(self._A.T, R, prm.q)
+            c1 = mul_mod(self._A.T, R, prm.q)
         e2 = self._gauss(rng, prm.sigma_ct, prm.t)
         offset = (prm.q - 1) // 2
-        c2 = (_mul_mod(p[None, :], R, prm.q)[0] + e2 + offset * bits) % prm.q
+        c2 = (mul_mod(p[None, :], R, prm.q)[0] + e2 + offset * bits) % prm.q
         return c1, c2
+
+    def _encrypt(self, p: np.ndarray, bits: np.ndarray, rng: np.random.Generator) -> tuple[np.ndarray, np.ndarray]:
+        return self.encrypt_bits(p, bits, rng)

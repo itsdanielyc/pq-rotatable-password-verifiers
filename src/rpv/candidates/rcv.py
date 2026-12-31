@@ -34,9 +34,11 @@ LWEUE's test-only ``seed=`` path does.
 
 LWEUE's public ``protect``/``apply`` draw fresh randomness internally and
 expose no deterministic-encryption hook, so this module wraps the inner
-instance and calls its (private) ``_encrypt``/``_parse_record`` helpers
-with explicit Generators, plus ``_mul_mod`` for the token shift.  Nothing
-in ``lweue.py`` is modified.
+instance and calls its public wrapper seams (``encrypt_bits`` /
+``update_with_rng`` and the ``pack_u32`` / ``message_bits`` helpers)
+with explicit Generators.  Those seams are
+documented on LWEUE as wrapper seams for derived schemes (RCV); not
+part of the VerifierScheme interface.
 
 Caveats, plainly: deterministic protect means two records for the same
 ``(key epoch, uid, x)`` are byte-identical, so a storage observer sees
@@ -58,7 +60,7 @@ from typing import Any
 import numpy as np
 
 from ..interface import X_LEN, SchemeInfo
-from ..lattice.lweue import LWEUE, LWEUEKey, _message_bits, _mul_mod, _pack_u32, _unpack_u32
+from ..lattice.lweue import LWEUE, LWEUEKey, message_bits, pack_u32
 
 __all__ = ["RCVKey", "RecomputeVerifier"]
 
@@ -263,16 +265,7 @@ class RecomputeVerifier:
             + c.to_bytes(8, "big")
             + hashlib.sha256(body).digest()
         ).digest()
-        ds = _unpack_u32(token[: prm.n * 4], prm.n)
-        p_new = _unpack_u32(token[prm.n * 4 :], prm.m)
-        c1, c2 = self._lweue._parse_record(body)
-        c1f, c2f = self._lweue._encrypt(
-            p_new, np.zeros(prm.t, dtype=np.int64), _generator(seed)
-        )
-        c1_new = (c1 + c1f) % prm.q
-        shift = _mul_mod(ds[None, :], c1, prm.q)[0]
-        c2_new = (c2 + shift + c2f) % prm.q
-        return self._build(c, _pack_u32(c1_new) + _pack_u32(c2_new))
+        return self._build(c, self._lweue.update_with_rng(token, body, _generator(seed)))
 
     def refresh(self, key: RCVKey, uid: bytes, x: bytes, record: bytes) -> bytes | None:
         """If ``record`` verifies, return a fresh record created at
@@ -308,12 +301,12 @@ class RecomputeVerifier:
         """LWEUE encryption of the (uid, x) message under ``lk`` with
         randomness ``rho = HMAC(k_fo, len(uid) || uid || x)``."""
         bits = np.unpackbits(
-            np.frombuffer(_message_bits(uid, x), dtype=np.uint8)
+            np.frombuffer(message_bits(uid, x), dtype=np.uint8)
         ).astype(np.int64)
-        k_fo = hashlib.sha256(_FO_DOMAIN + _pack_u32(lk.s)).digest()
+        k_fo = hashlib.sha256(_FO_DOMAIN + pack_u32(lk.s)).digest()
         rho = hmac.new(k_fo, _len_prefixed(uid) + x, hashlib.sha256).digest()
-        c1, c2 = self._lweue._encrypt(lk.p, bits, _generator(rho))
-        return _pack_u32(c1) + _pack_u32(c2)
+        c1, c2 = self._lweue.encrypt_bits(lk.p, bits, _generator(rho))
+        return pack_u32(c1) + pack_u32(c2)
 
     @staticmethod
     def _build(c: int, body: bytes) -> bytes:
