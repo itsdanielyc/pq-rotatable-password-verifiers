@@ -1,0 +1,100 @@
+{
+  "machine": {
+    "platform": "Windows",
+    "platform_release": "11",
+    "platform_version": "10.0.26300",
+    "machine": "AMD64",
+    "processor": "Intel64 Family 6 Model 183 Stepping 1, GenuineIntel",
+    "cpu_count_logical": 16,
+    "python_version": "3.14.5",
+    "python_implementation": "CPython",
+    "libraries": {
+      "argon2-cffi": "25.1.0",
+      "cryptography": "51.0.1",
+      "numpy": "2.6.0"
+    }
+  },
+  "parameters": {
+    "n_records": 200,
+    "timing_repeats": 5
+  },
+  "methodology": "time.perf_counter over repeated batches of n records; median per-record time. x values are pre-generated random 32-byte strings, so Argon2id is excluded from protect/verify timings and measured separately at OWASP_MIN. KH rotation time includes header() extraction plus tokens(). Token bytes per rotation counts each distinct token once (ciphertext-independent schemes send one token total).",
+  "argon2id": {
+    "params": {
+      "time_cost": 2,
+      "memory_kib": 19456,
+      "parallelism": 1,
+      "output_bytes": 32,
+      "label": "OWASP_MIN"
+    },
+    "repeats": 5,
+    "mean_ms": 20.509920036420226,
+    "median_ms": 20.399200031533837,
+    "min_ms": 19.56520020030439
+  },
+  "schemes": [
+    {
+      "name": "HMAC pepper",
+      "class": "HmacPepper",
+      "info": {
+        "ciphertext_independent": false,
+        "post_quantum": false,
+        "integrity": true,
+        "unidirectional": false,
+        "notes": "No rotation mechanism exists, so ciphertext_independent and unidirectional are False (there is no token at all). integrity is True because verify recomputes the HMAC and compares in constant time; any tampered, truncated or extended record fails that comparison. post_quantum is False: there is no update mechanism to be quantum-resistant, and rotation would require presenting the password (to recompute x) at the KH."
+      },
+      "protect_ms_per_record": 0.0021379999816417694,
+      "verify_ms_per_record": 0.0022220006212592125,
+      "record_bytes_mean": 32.0,
+      "kh_rotation_ms_per_record": null,
+      "db_rotation_ms_per_record": null,
+      "token_bytes_per_record_mean": null,
+      "token_bytes_per_rotation": null,
+      "verify_after_10_rotations_ms_per_record": null,
+      "rotation_supported": false,
+      "error": null
+    },
+    {
+      "name": "AES pepper (encrypted pepper, KH re-encrypts)",
+      "class": "AesPepper",
+      "info": {
+        "ciphertext_independent": false,
+        "post_quantum": false,
+        "integrity": true,
+        "unidirectional": true,
+        "notes": "ciphertext_independent is False: header() is the whole record and tokens() produces one freshly encrypted record per row. integrity is True: AES-GCM authentication tags reject any tampered, truncated or extended record. unidirectional is True in the narrow sense that a token (a record under the new key) cannot be turned back into a record under an old key without that old key and knowledge of x; note however that the KH itself performs the re-encryption and sees x, which is the weakness this baseline is meant to expose. post_quantum is False: there is no quantum-resistant update mechanism; security rests on AES-GCM keys held by the KH."
+      },
+      "protect_ms_per_record": 0.001622500130906701,
+      "verify_ms_per_record": 0.0016914994921535254,
+      "record_bytes_mean": 70.45,
+      "kh_rotation_ms_per_record": 0.002679999452084303,
+      "db_rotation_ms_per_record": 4.150089807808399e-05,
+      "token_bytes_per_record_mean": 70.45,
+      "token_bytes_per_rotation": 14090,
+      "verify_after_10_rotations_ms_per_record": 0.001698499545454979,
+      "rotation_supported": true,
+      "error": null
+    },
+    {
+      "name": "Nested UE (BEKS20, AES-GCM)",
+      "class": "NestedUE",
+      "info": {
+        "ciphertext_independent": false,
+        "post_quantum": false,
+        "integrity": true,
+        "unidirectional": true,
+        "notes": "ciphertext_independent is False: header() returns the per-record header and tokens() returns one token per record. post_quantum is False: the construction is symmetric (AES-GCM/HMAC PRG) and tokens disclose per-record body keys to the DB. integrity is True: every layer is AE-authenticated and the PRG pad is verified, so tampering is rejected. unidirectional is True: the token wraps the old body key in a history layer under a fresh key the DB never receives. Bounded: supports at most max_updates rotations (default 50); record length is constant up to that bound, then tokens() raises UpdateBoundExceeded. Tokens reveal the old payload length, hence approximately the age of a record, to the DB (the paper's update-independence/confidentiality trade-off)."
+      },
+      "protect_ms_per_record": 0.44809850049205124,
+      "verify_ms_per_record": 0.45268399990163743,
+      "record_bytes_mean": 6461.45,
+      "kh_rotation_ms_per_record": 0.007707499898970127,
+      "db_rotation_ms_per_record": 0.4772809997666627,
+      "token_bytes_per_record_mean": 326.9,
+      "token_bytes_per_rotation": 65380,
+      "verify_after_10_rotations_ms_per_record": 0.40305749978870153,
+      "rotation_supported": true,
+      "error": null
+    }
+  ]
+}
