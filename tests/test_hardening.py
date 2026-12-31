@@ -308,6 +308,22 @@ def test_4c_poprf_itself_throttles_and_evaluate_alone_locks():
     assert not proto2.login(ALICE, PW1)  # locked at the POPRF, even for the right password
 
 
+def test_4c2_registration_path_is_throttled_too():
+    """A compromised server must not get unlimited y values through the
+    registration POPRF, and re-registering must not reset the budget."""
+    proto = _system(max_failures=3)
+    proto.register(ALICE, PW1)
+    r = proto.rate_limiter
+    for i in range(3):
+        r.evaluate_poprf_for_registration(ALICE, f"guess-{i}".encode())
+        r.begin_registration(ALICE)  # must not reset the counter
+    assert r.is_locked(ALICE)
+    with pytest.raises(PermissionError):
+        r.evaluate_poprf_for_registration(ALICE, b"x" * 32)
+    with pytest.raises(PermissionError):
+        r.evaluate_poprf(ALICE, b"x" * 32)
+
+
 def test_4d_replayed_successful_tag_and_nonce_fail_and_do_not_reset():
     """A captured successful T with its nonce fails on reuse (nonces are
     single-use) and does not reset the failure counter; a nonce also

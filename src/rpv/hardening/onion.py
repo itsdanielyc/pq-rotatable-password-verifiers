@@ -237,19 +237,30 @@ class RateLimiter:
         return y, nonce
 
     def evaluate_poprf_for_registration(self, uid: bytes, x: bytes) -> bytes:
-        """Unthrottled POPRF for (re)registration / password change only.
+        """POPRF for (re)registration / password change.
 
         The caller must follow with begin_registration, which picks a fresh
-        random version, so this path returns a mask for the *new* version
-        and cannot be used to test guesses against an existing record.
+        random version. For an EXISTING user this query still counts against
+        the same per-uid budget as login sessions (refused when locked), and
+        begin_registration does not reset that budget: otherwise a
+        compromised server holding a captured record and mask could obtain y
+        for unlimited guesses through this path. Only a successful login
+        check resets the budget.
         """
+        uid_b = _as_bytes(uid)
+        state = self.users.get(uid_b)
+        if state is not None:
+            if state.failures >= self.max_consecutive_failures:
+                raise PermissionError("uid is locked")
+            state.failures += 1
         self.poprf_evaluations += 1
-        return self.poprf.evaluate(_as_bytes(uid), _as_bytes(x))
+        return self.poprf.evaluate(uid_b, _as_bytes(x))
 
     def begin_registration(self, uid: bytes) -> tuple[bytes, int, bytes]:
         """Pick a fresh random 16-byte version for uid; return (v, epoch, base mask).
 
-        Resets the failure counter and drops any pending session nonce.
+        Keeps an existing user's failure counter (only a successful login
+        resets it) and drops any pending session nonce.
         Versions are random, not counters: if R's per-user state is lost,
         re-registration picks an unrelated version, so an old record (even
         re-masked, even with its v rewritten) no longer matches — state
@@ -258,7 +269,10 @@ class RateLimiter:
         """
         uid_b = _as_bytes(uid)
         version = secrets.token_bytes(_VERSION_LEN)
+        previous = self.users.get(uid_b)
         self.users[uid_b] = _UserState(version=version)
+        if previous is not None:
+            self.users[uid_b].failures = previous.failures
         e = self.epoch
         return version, e, mask_g(self.epoch_keys[e], uid_b, version)
 
