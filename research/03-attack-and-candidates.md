@@ -198,8 +198,8 @@ sensitive for records created at or before its epoch. The security level is an e
 analogy (same `q` and secret distribution as ML-DSA, `n = 1280`), **not**
 run through the lattice estimator.
 
-Check status: passes the acceptance check and `tests/test_mrcv.py` in
-this repository; independent review pending.
+Check status: passes the acceptance check and `tests/test_mrcv.py` (now in the
+rotapass repository); independent review pending.
 
 ## 4. Measurements (RQ4, RQ5)
 

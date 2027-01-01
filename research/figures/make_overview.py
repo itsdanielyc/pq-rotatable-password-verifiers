@@ -85,11 +85,11 @@ cards = [
     ("3. ModuleRCV", GOOD,
      "Repairs the broken lattice scheme\nwith a \"recompute and compare\"\ncheck, so tampering teaches the\n"
      "attacker nothing. Module-LWE:\n4.6 KB per user, one-way updates,\nrekey without passwords.\n"
-     "Served by the rpv-keyholder\nHTTP service (any language)."),
+     "Served by the rotapass\nHTTP service (any language)."),
     ("4. Groundwork", "#0969da",
      "• Security model: what \"secure\"\n   means here, and why rollback\n   needs key-holder state\n"
      "• Literature map (what is solved)\n• OnionPHE: rate limiter with a\n   post-quantum oblivious PRF\n"
-     "• Python package rpv: 7 schemes,\n   265 tests, benchmarks"),
+     "• Python packages rpv + rotapass:\n   7 schemes, 265 tests, benchmarks"),
 ]
 cw, gap = 36.5, 2.5
 for i, (title, colr, body) in enumerate(cards):

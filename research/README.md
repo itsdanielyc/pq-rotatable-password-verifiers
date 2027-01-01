@@ -112,7 +112,7 @@ step; `git log` shows which checker reviewed what).
 - **Python prototypes.** Timings show orders of magnitude only. The older
   prototypes (LWEUE, RCV) use PCG64 sampling; ModuleRCV and the GC-POPRF
   use SHAKE/`secrets`. No constant-time guarantees beyond `compare_digest`.
-  The `rpv-keyholder` service (`src/rpv/service/`, docs in `docs/`) adds
+  The [rotapass](https://github.com/itsdanielyc/rotapass) service adds
   production-style engineering around ModuleRCV, not a security audit.
 - **Not implemented:**
   - multi-recipient KEM compression for EpochSlots (about 4 KB per record).
@@ -122,10 +122,10 @@ step; `git log` shows which checker reviewed what).
 - `src/rpv/interface.py`: the scheme interface.
 - `src/rpv/baselines/`: HMAC pepper, AES pepper, Nested.
 - `src/rpv/lattice/`: LWEUE.
-- `src/rpv/candidates/`: EpochSlots, RCV, ModuleRCV.
+- `src/rpv/candidates/`: EpochSlots, RCV, and a re-export of ModuleRCV
+  from the rotapass package, which owns its code and tests.
 - `src/rpv/attacks/`: the login-oracle attack.
 - `src/rpv/hardening/`: OnionPHE and the garbled-circuit POPRF.
-- `src/rpv/service/`: the `rpv-keyholder` HTTP service.
 - `tests/`: `test_conformance.py` is the acceptance suite every scheme must
   pass.
 - `bench/run.py`: the benchmark; results are in `bench/results/`.
